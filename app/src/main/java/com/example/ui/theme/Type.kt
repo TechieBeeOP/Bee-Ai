@@ -9,6 +9,7 @@ import androidx.compose.ui.unit.sp
 val DisplayFontFamily: FontFamily = FontFamily.SansSerif
 val BodyFontFamily: FontFamily = FontFamily.SansSerif
 val MonoFontFamily: FontFamily = FontFamily.Monospace
+val JetBrainsMonoFamily: FontFamily = FontFamily.Monospace
 
 val BeeAiTypography =
   Typography(
