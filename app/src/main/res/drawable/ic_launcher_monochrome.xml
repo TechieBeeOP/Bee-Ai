@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Left and right antennae -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M37.8,30.4 m-2.0,0 a2.0,2.0 0 1,0 4.0,0 a2.0,2.0 0 1,0 -4.0,0" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M45.2,31.4 m-1.9,0 a1.9,1.9 0 1,0 3.8,0 a1.9,1.9 0 1,0 -3.8,0" />
+    <path
+        android:pathData="M41.8,38.2 C41.8,34.4 40.8,32.2 38.4,30.8"
+        android:strokeWidth="1.5"
+        android:strokeColor="#000000"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M46.5,39.2 C47.8,35.6 47.4,33.2 45.6,31.8"
+        android:strokeWidth="1.4"
+        android:strokeColor="#000000"
+        android:strokeLineCap="round" />
+
+    <!-- Bee wing silhouette -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M49.5,46.0 C53.8,35.6 66.8,32.8 74.2,37.2 C77.8,39.4 77.6,44.4 72.4,48.4 C66.2,53.0 54.4,52.8 49.5,46.0 Z" />
+
+    <!-- Bee head with eye cutout and striped abdomen cutouts -->
+    <path
+        android:fillColor="#000000"
+        android:fillType="evenOdd"
+        android:pathData="M32.4,45.2 C31.0,45.2 30.2,46.2 30.4,47.3 C30.6,48.3 31.6,48.8 32.8,48.8 C34.1,53.0 38.0,55.8 42.6,55.8 C48.2,55.8 52.6,51.4 52.6,46.0 C52.6,40.6 48.2,36.2 42.6,36.2 C37.2,36.2 32.8,40.2 32.4,45.2 Z
+        M38.8,45.4 m-2.6,0 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0" />
+
+    <path
+        android:fillColor="#000000"
+        android:fillType="evenOdd"
+        android:pathData="M43.8,49.8 C43.8,44.5 51.2,43.0 56.8,46.8 C62.8,50.8 63.8,59.2 59.8,65.2 C57.2,69.0 52.8,71.6 50.6,72.4 C48.4,71.6 44.5,68.2 42.6,63.6 C40.6,58.8 41.8,53.4 43.8,49.8 Z
+        M42.8,54.2 C46.8,53.2 52.6,51.4 58.2,49.4 C59.3,50.6 60.1,52.0 60.6,53.4 C54.8,55.8 48.2,57.5 42.4,57.8 Z
+        M43.2,63.4 C48.8,62.6 55.2,60.6 60.6,58.2 C60.4,60.0 59.8,61.6 58.8,63.2 C53.8,65.6 48.4,66.8 44.6,66.5 Z" />
+
+    <!-- Crescent moon silhouette inside bottom-right of safe zone with crater cutouts -->
+    <path
+        android:fillColor="#000000"
+        android:fillType="evenOdd"
+        android:pathData="M56.5,81.5 C59.8,69.8 69.5,60.4 81.8,58.2 C83.4,57.9 84.5,59.5 83.8,61.0 C80.2,68.6 74.2,76.8 61.5,83.2 C58.8,84.5 55.8,83.8 56.5,81.5 Z
+        M64.2,76.4 m-2.4,0 a2.4,2.4 0 1,0 4.8,0 a2.4,2.4 0 1,0 -4.8,0
+        M73.5,68.8 m-3.0,0 a3.0,3.0 0 1,0 6.0,0 a3.0,3.0 0 1,0 -6.0,0" />
+</vector>

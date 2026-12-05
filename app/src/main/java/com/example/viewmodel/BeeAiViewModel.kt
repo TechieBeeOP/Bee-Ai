@@ -1,0 +1,650 @@
+package com.example.viewmodel
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.bridge.ArenaWebViewBridge
+import com.example.bridge.StreamUpdate
+import com.example.data.local.BeeAiDatabase
+import com.example.data.local.BeeAiPreferences
+import com.example.data.local.ConversationEntity
+import com.example.data.local.MessageEntity
+import com.example.data.local.PreferencesRepository
+import com.example.data.repository.ChatRepository
+import com.example.model.ArenaCatalog
+import com.example.model.ArenaModel
+import com.example.model.AttachmentItem
+import com.example.model.BattleVote
+import com.example.model.ChatMode
+import com.example.model.ConnectionStatus
+import com.example.model.MessageRole
+import com.example.model.Modality
+import com.example.model.ModelCapability
+import com.example.model.ModelFilterTab
+import com.example.utils.AttachmentHelper
+import com.example.utils.VoiceRecognizerHelper
+import java.util.UUID
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class BeeAiUiState(
+  val isDarkTheme: Boolean = false,
+  val chatMode: ChatMode = ChatMode.DIRECT,
+  val modality: Modality = Modality.AUTO,
+  val primaryModelId: String = ArenaCatalog.MAX_ROUTER_ID,
+  val secondaryModelId: String = "gemini-3.8-flash-high",
+  val arenaAccountConnected: Boolean = false,
+  val connectionStatus: ConnectionStatus = ConnectionStatus.CONNECTED,
+  val availableModels: List<ArenaModel> = ArenaCatalog.defaultModels,
+  val conversations: List<ConversationEntity> = emptyList(),
+  val activeConversationId: String? = null,
+  val messages: List<MessageEntity> = emptyList(),
+  val promptText: String = "",
+  val pendingAttachment: AttachmentItem? = null,
+  val isListeningVoice: Boolean = false,
+  val voiceRmsAmplitude: Float = 0f,
+  val isStreaming: Boolean = false,
+  val isViewMoreExpanded: Boolean = false,
+  val mentionQuery: String? = null,
+  val modelFilterTab: ModelFilterTab = ModelFilterTab.TEXT,
+  val modelSearchQuery: String = "",
+  val isAttachSheetOpen: Boolean = false,
+  val isModalityMenuOpen: Boolean = false,
+  val isModelSheetOpen: Boolean = false,
+  val isLeaderboardOpen: Boolean = false,
+  val isSettingsOpen: Boolean = false,
+  val isArenaLoginOpen: Boolean = false,
+  val isIconPreviewOpen: Boolean = false,
+  val zoomedMediaUrl: String? = null,
+  val previewHtmlCode: String? = null,
+  val snackbarMessage: String? = null,
+) {
+  val primaryModel: ArenaModel
+    get() = availableModels.firstOrNull { it.id == primaryModelId } ?: availableModels.first()
+
+  val secondaryModel: ArenaModel
+    get() =
+      availableModels.firstOrNull { it.id == secondaryModelId }
+        ?: availableModels.getOrElse(1) { availableModels.first() }
+
+  val currentModelPillLabel: String
+    get() =
+      when (chatMode) {
+        ChatMode.BATTLE -> "Arena Battle"
+        ChatMode.SIDE_BY_SIDE -> "${primaryModel.name.substringBefore(" ")} vs ${secondaryModel.name.substringBefore(" ")}"
+        ChatMode.DIRECT -> primaryModel.name
+      }
+}
+
+class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
+  private val prefsRepo = PreferencesRepository(application)
+  private val chatRepo = ChatRepository(BeeAiDatabase.getInstance(application).beeAiDao())
+  private val bridge = ArenaWebViewBridge(application, viewModelScope)
+
+  private val activeConversationId = MutableStateFlow<String?>(null)
+  private val draftState = MutableStateFlow(DraftOverlayState())
+
+  private var activeMessageAId: String? = null
+  private var activeMessageBId: String? = null
+  private var activeTurnConversationId: String? = null
+  private var activeDoneCount = 0
+
+  private val voiceHelper =
+    VoiceRecognizerHelper(
+      context = application,
+      onPartial = { partial ->
+        updatePromptText(partial)
+      },
+      onFinal = { finalText ->
+        updatePromptText(finalText)
+      },
+      onRms = { rms ->
+        draftState.value = draftState.value.copy(voiceRmsAmplitude = rms)
+      },
+      onError = { err ->
+        draftState.value = draftState.value.copy(snackbarMessage = err)
+      },
+      onFinished = {
+        draftState.value = draftState.value.copy(isListeningVoice = false, voiceRmsAmplitude = 0f)
+      },
+    )
+
+  init {
+    bridge.registerCallbacks(
+      onChunk = { update -> handleStreamUpdate(update) },
+      onOpenLogin = { openArenaLogin() },
+    )
+    bridge.initializeHiddenBridge()
+  }
+
+  private val activeMessagesFlow =
+    activeConversationId.flatMapLatest { convId ->
+      if (convId == null) flowOf(emptyList()) else chatRepo.observeMessages(convId)
+    }
+
+  val uiState: StateFlow<BeeAiUiState> =
+    combine(
+        prefsRepo.preferences,
+        bridge.connectionStatus,
+        bridge.availableModels,
+        chatRepo.conversations,
+        activeMessagesFlow,
+        activeConversationId,
+        draftState,
+      ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val prefs = values[0] as BeeAiPreferences
+        val conn = values[1] as ConnectionStatus
+        @Suppress("UNCHECKED_CAST")
+        val models = values[2] as List<ArenaModel>
+        @Suppress("UNCHECKED_CAST")
+        val convs = values[3] as List<ConversationEntity>
+        @Suppress("UNCHECKED_CAST")
+        val msgs = values[4] as List<MessageEntity>
+        val convId = values[5] as String?
+        val draft = values[6] as DraftOverlayState
+
+        BeeAiUiState(
+          isDarkTheme = prefs.isDarkTheme,
+          chatMode = prefs.chatMode,
+          modality = prefs.modality,
+          primaryModelId = prefs.primaryModelId,
+          secondaryModelId = prefs.secondaryModelId,
+          arenaAccountConnected = prefs.arenaAccountConnected,
+          connectionStatus = conn,
+          availableModels = models,
+          conversations = convs,
+          activeConversationId = convId,
+          messages = msgs,
+          promptText = draft.promptText,
+          pendingAttachment = draft.pendingAttachment,
+          isListeningVoice = draft.isListeningVoice,
+          voiceRmsAmplitude = draft.voiceRmsAmplitude,
+          isStreaming = draft.isStreaming,
+          isViewMoreExpanded = draft.isViewMoreExpanded,
+          mentionQuery = draft.mentionQuery,
+          modelFilterTab = draft.modelFilterTab,
+          modelSearchQuery = draft.modelSearchQuery,
+          isAttachSheetOpen = draft.isAttachSheetOpen,
+          isModalityMenuOpen = draft.isModalityMenuOpen,
+          isModelSheetOpen = draft.isModelSheetOpen,
+          isLeaderboardOpen = draft.isLeaderboardOpen,
+          isSettingsOpen = draft.isSettingsOpen,
+          isArenaLoginOpen = draft.isArenaLoginOpen,
+          isIconPreviewOpen = draft.isIconPreviewOpen,
+          zoomedMediaUrl = draft.zoomedMediaUrl,
+          previewHtmlCode = draft.previewHtmlCode,
+          snackbarMessage = draft.snackbarMessage,
+        )
+      }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = BeeAiUiState(),
+      )
+
+  fun updatePromptText(text: String) {
+    val atIndex = text.lastIndexOf('@')
+    val mention =
+      if (atIndex >= 0 && (atIndex == 0 || text[atIndex - 1].isWhitespace())) {
+        val tail = text.substring(atIndex + 1)
+        if (!tail.contains(' ')) tail else null
+      } else {
+        null
+      }
+    draftState.value = draftState.value.copy(promptText = text, mentionQuery = mention)
+  }
+
+  fun insertMentionModel(model: ArenaModel) {
+    val current = draftState.value.promptText
+    val atIndex = current.lastIndexOf('@')
+    val updatedPrompt =
+      if (atIndex >= 0) current.substring(0, atIndex).trimEnd() else current
+    val state = uiState.value
+    viewModelScope.launch {
+      if (state.primaryModelId != model.id) {
+        prefsRepo.setSelectedModels(state.primaryModelId, model.id)
+        prefsRepo.setChatMode(ChatMode.SIDE_BY_SIDE)
+      }
+    }
+    draftState.value =
+      draftState.value.copy(
+        promptText = updatedPrompt,
+        mentionQuery = null,
+        snackbarMessage = "Comparing ${state.primaryModel.name} + ${model.name}",
+      )
+  }
+
+  fun toggleTheme(dark: Boolean) {
+    viewModelScope.launch { prefsRepo.setDarkTheme(dark) }
+  }
+
+  fun selectChatMode(mode: ChatMode) {
+    viewModelScope.launch { prefsRepo.setChatMode(mode) }
+  }
+
+  fun selectModality(modality: Modality) {
+    viewModelScope.launch { prefsRepo.setModality(modality) }
+    draftState.value = draftState.value.copy(isModalityMenuOpen = false)
+    bridge.getAvailableModels(modality)
+  }
+
+  fun selectModel(model: ArenaModel, asSecondary: Boolean = false) {
+    val state = uiState.value
+    viewModelScope.launch {
+      if (asSecondary) {
+        prefsRepo.setSelectedModels(state.primaryModelId, model.id)
+        prefsRepo.setChatMode(ChatMode.SIDE_BY_SIDE)
+      } else {
+        prefsRepo.setSelectedModels(model.id, state.secondaryModelId)
+        if (state.chatMode == ChatMode.BATTLE) {
+          prefsRepo.setChatMode(ChatMode.DIRECT)
+        }
+      }
+    }
+  }
+
+  fun toggleViewMore() {
+    draftState.value =
+      draftState.value.copy(isViewMoreExpanded = !draftState.value.isViewMoreExpanded)
+  }
+
+  fun applyQuickAction(action: QuickActionType) {
+    viewModelScope.launch {
+      when (action) {
+        QuickActionType.BUILD_WEBSITE -> {
+          prefsRepo.setModality(Modality.CODE)
+          updatePromptText("Build a modern frosted-glass landing page website for a design studio")
+        }
+        QuickActionType.GENERATE_IMAGES -> {
+          prefsRepo.setModality(Modality.IMAGE)
+          updatePromptText("Generate an iridescent violet and cyan 3D glass sculpture in soft studio light")
+        }
+        QuickActionType.SEARCH_WEB -> {
+          prefsRepo.setModality(Modality.WEB_SEARCH)
+          updatePromptText("Search the web for the latest top-ranked AI models on Arena.ai")
+        }
+        QuickActionType.VIDEO -> {
+          prefsRepo.setModality(Modality.VIDEO)
+          updatePromptText("Generate a smooth orbital video of glowing crystal ribbons in lavender mist")
+        }
+        QuickActionType.CODING -> {
+          prefsRepo.setModality(Modality.CODE)
+          updatePromptText("Write a clean Jetpack Compose animated glass card component")
+        }
+        QuickActionType.HARD_PROMPTS -> {
+          prefsRepo.setModality(Modality.TEXT)
+          updatePromptText("Explain how Elo ratings adapt to non-transitive model strengths in Arena battles")
+        }
+        QuickActionType.ARENA_BATTLE -> {
+          prefsRepo.setChatMode(ChatMode.BATTLE)
+          prefsRepo.setModality(Modality.AUTO)
+          updatePromptText("Compare two creative solutions for an ultra-responsive mobile AI workflow")
+        }
+      }
+    }
+  }
+
+  fun startNewChat() {
+    bridge.stopGeneration()
+    activeConversationId.value = null
+    draftState.value =
+      draftState.value.copy(
+        promptText = "",
+        pendingAttachment = null,
+        isStreaming = false,
+        mentionQuery = null,
+      )
+  }
+
+  fun openConversation(conversationId: String) {
+    bridge.stopGeneration()
+    activeConversationId.value = conversationId
+    draftState.value = draftState.value.copy(isStreaming = false, mentionQuery = null)
+  }
+
+  fun deleteConversation(conversationId: String) {
+    viewModelScope.launch {
+      chatRepo.deleteConversation(conversationId)
+      if (activeConversationId.value == conversationId) {
+        activeConversationId.value = null
+      }
+    }
+  }
+
+  fun attachUri(uri: Uri, defaultName: String = "Attachment") {
+    viewModelScope.launch {
+      val item = AttachmentHelper.readAttachment(getApplication(), uri, defaultName)
+      draftState.value = draftState.value.copy(pendingAttachment = item, isAttachSheetOpen = false)
+    }
+  }
+
+  fun clearAttachment() {
+    draftState.value = draftState.value.copy(pendingAttachment = null)
+  }
+
+  fun startVoiceListening() {
+    draftState.value = draftState.value.copy(isListeningVoice = true)
+    voiceHelper.startListening()
+  }
+
+  fun stopVoiceListening() {
+    voiceHelper.stopListening()
+    draftState.value = draftState.value.copy(isListeningVoice = false, voiceRmsAmplitude = 0f)
+  }
+
+  fun sendPrompt() {
+    val state = uiState.value
+    val prompt = state.promptText.trim()
+    val attachment = state.pendingAttachment
+    if (prompt.isEmpty() && attachment == null) return
+
+    val finalPrompt =
+      prompt.ifEmpty { "Analyze attached ${attachment?.displayName ?: "file"}" }
+
+    val convId = state.activeConversationId ?: UUID.randomUUID().toString()
+    activeConversationId.value = convId
+    activeTurnConversationId = convId
+
+    val turnGroupId = UUID.randomUUID().toString()
+    val userMsgId = UUID.randomUUID().toString()
+    val msgAId = UUID.randomUUID().toString()
+    val msgBId =
+      if (state.chatMode == ChatMode.BATTLE || state.chatMode == ChatMode.SIDE_BY_SIDE) {
+        UUID.randomUUID().toString()
+      } else {
+        null
+      }
+
+    activeMessageAId = msgAId
+    activeMessageBId = msgBId
+    activeDoneCount = 0
+
+    val modelsForTurn =
+      when (state.chatMode) {
+        ChatMode.DIRECT -> listOf(state.primaryModel)
+        ChatMode.SIDE_BY_SIDE -> listOf(state.primaryModel, state.secondaryModel)
+        ChatMode.BATTLE -> {
+          val pool =
+            state.availableModels
+              .filter {
+                it.id != ArenaCatalog.MAX_ROUTER_ID &&
+                  ModelCapability.BATTLE in it.capabilities
+              }
+              .shuffled()
+          listOf(pool.first(), pool.getOrElse(1) { pool.first() })
+        }
+      }
+
+    draftState.value =
+      draftState.value.copy(
+        promptText = "",
+        pendingAttachment = null,
+        mentionQuery = null,
+        isStreaming = true,
+        isViewMoreExpanded = false,
+      )
+
+    viewModelScope.launch {
+      chatRepo.saveConversation(
+        id = convId,
+        title = finalPrompt,
+        chatMode = state.chatMode,
+        modality = state.modality,
+        primaryModelId = modelsForTurn.first().id,
+        secondaryModelId = modelsForTurn.getOrElse(1) { modelsForTurn.first() }.id,
+      )
+      chatRepo.insertMessage(
+        id = userMsgId,
+        conversationId = convId,
+        turnGroupId = turnGroupId,
+        role = MessageRole.USER,
+        modelId = "user",
+        content = finalPrompt,
+        attachmentUri = attachment?.uriString.orEmpty(),
+        attachmentName = attachment?.displayName.orEmpty(),
+      )
+
+      val modelA = modelsForTurn.first()
+      val routedA =
+        if (modelA.id == ArenaCatalog.MAX_ROUTER_ID) {
+          ArenaCatalog.resolveMaxRouteTarget(state.modality, finalPrompt)
+        } else {
+          modelA
+        }
+      chatRepo.insertMessage(
+        id = msgAId,
+        conversationId = convId,
+        turnGroupId = turnGroupId,
+        role = MessageRole.ASSISTANT_A,
+        modelId = routedA.id,
+        revealedModelName =
+          when {
+            state.chatMode == ChatMode.BATTLE -> "Model A (Anonymous)"
+            modelA.id == ArenaCatalog.MAX_ROUTER_ID -> "Max → ${routedA.name}"
+            else -> modelA.name
+          },
+        content = "",
+        isStreaming = true,
+      )
+
+      if (msgBId != null) {
+        val modelB = modelsForTurn.getOrElse(1) { modelA }
+        val routedB =
+          if (modelB.id == ArenaCatalog.MAX_ROUTER_ID) {
+            ArenaCatalog.resolveMaxRouteTarget(state.modality, finalPrompt)
+          } else {
+            modelB
+          }
+        chatRepo.insertMessage(
+          id = msgBId,
+          conversationId = convId,
+          turnGroupId = turnGroupId,
+          role = MessageRole.ASSISTANT_B,
+          modelId = routedB.id,
+          revealedModelName =
+            when {
+              state.chatMode == ChatMode.BATTLE -> "Model B (Anonymous)"
+              modelB.id == ArenaCatalog.MAX_ROUTER_ID -> "Max → ${routedB.name}"
+              else -> modelB.name
+            },
+          content = "",
+          isStreaming = true,
+        )
+      }
+
+      bridge.sendPrompt(
+        chatMode = state.chatMode,
+        modality = state.modality,
+        prompt = finalPrompt,
+        selectedModels = modelsForTurn,
+        attachmentBase64 = attachment?.base64Payload.orEmpty(),
+        attachmentName = attachment?.displayName.orEmpty(),
+      )
+    }
+  }
+
+  fun stopStreaming() {
+    bridge.stopGeneration()
+    draftState.value = draftState.value.copy(isStreaming = false)
+    viewModelScope.launch {
+      activeMessageAId?.let { id ->
+        val existing = uiState.value.messages.firstOrNull { it.id == id }
+        if (existing != null) {
+          chatRepo.updateStreamingMessage(id, existing.content, isStreaming = false)
+        }
+      }
+      activeMessageBId?.let { id ->
+        val existing = uiState.value.messages.firstOrNull { it.id == id }
+        if (existing != null) {
+          chatRepo.updateStreamingMessage(id, existing.content, isStreaming = false)
+        }
+      }
+    }
+  }
+
+  private fun handleStreamUpdate(update: StreamUpdate) {
+    val targetMsgId = if (update.target == "B") activeMessageBId else activeMessageAId
+    if (targetMsgId == null) return
+    val expectedTargets = if (activeMessageBId != null) 2 else 1
+
+    viewModelScope.launch {
+      chatRepo.updateStreamingMessage(
+        id = targetMsgId,
+        content = update.text,
+        mediaUrl = update.mediaUrl,
+        mediaType = update.mediaType,
+        isStreaming = !update.isDone,
+      )
+      if (update.isDone) {
+        activeDoneCount += 1
+        if (activeDoneCount >= expectedTargets) {
+          draftState.value = draftState.value.copy(isStreaming = false)
+        }
+      }
+    }
+  }
+
+  fun submitBattleVote(turnGroupId: String, vote: BattleVote) {
+    val convId = uiState.value.activeConversationId ?: return
+    val turnMessages = uiState.value.messages.filter { it.turnGroupId == turnGroupId }
+    val msgA = turnMessages.firstOrNull { it.role == MessageRole.ASSISTANT_A.name }
+    val msgB = turnMessages.firstOrNull { it.role == MessageRole.ASSISTANT_B.name }
+    val nameA =
+      uiState.value.availableModels.firstOrNull { it.id == msgA?.modelId }?.name
+        ?: msgA?.modelId
+        ?: "Model A"
+    val nameB =
+      uiState.value.availableModels.firstOrNull { it.id == msgB?.modelId }?.name
+        ?: msgB?.modelId
+        ?: "Model B"
+
+    bridge.submitVote(vote)
+    viewModelScope.launch {
+      chatRepo.submitBattleVote(convId, turnGroupId, vote, nameA, nameB)
+      draftState.value =
+        draftState.value.copy(snackbarMessage = "Vote recorded: $nameA vs $nameB revealed!")
+    }
+  }
+
+  fun saveGeneratedMedia(mediaPathOrUrl: String) {
+    viewModelScope.launch {
+      val result = AttachmentHelper.saveMediaToGallery(getApplication(), mediaPathOrUrl)
+      draftState.value =
+        draftState.value.copy(
+          snackbarMessage =
+            result.fold(
+              onSuccess = { it },
+              onFailure = { "Could not save media: ${it.message}" },
+            )
+        )
+    }
+  }
+
+  fun setAttachSheetOpen(open: Boolean) {
+    draftState.value = draftState.value.copy(isAttachSheetOpen = open)
+  }
+
+  fun setModalityMenuOpen(open: Boolean) {
+    draftState.value = draftState.value.copy(isModalityMenuOpen = open)
+  }
+
+  fun setModelSheetOpen(open: Boolean) {
+    draftState.value = draftState.value.copy(isModelSheetOpen = open)
+    if (open) bridge.getAvailableModels(uiState.value.modality)
+  }
+
+  fun setModelFilterTab(tab: ModelFilterTab) {
+    draftState.value = draftState.value.copy(modelFilterTab = tab)
+  }
+
+  fun setModelSearchQuery(query: String) {
+    draftState.value = draftState.value.copy(modelSearchQuery = query)
+  }
+
+  fun setLeaderboardOpen(open: Boolean) {
+    draftState.value = draftState.value.copy(isLeaderboardOpen = open)
+  }
+
+  fun setSettingsOpen(open: Boolean) {
+    draftState.value = draftState.value.copy(isSettingsOpen = open)
+  }
+
+  fun openArenaLogin() {
+    draftState.value = draftState.value.copy(isArenaLoginOpen = true)
+  }
+
+  fun closeArenaLogin(connected: Boolean) {
+    draftState.value = draftState.value.copy(isArenaLoginOpen = false)
+    if (connected) {
+      viewModelScope.launch { prefsRepo.setArenaAccountConnected(true) }
+      bridge.reloadArenaSession()
+    }
+  }
+
+  fun setIconPreviewOpen(open: Boolean) {
+    draftState.value = draftState.value.copy(isIconPreviewOpen = open)
+  }
+
+  fun setZoomedMediaUrl(url: String?) {
+    draftState.value = draftState.value.copy(zoomedMediaUrl = url)
+  }
+
+  fun setPreviewHtmlCode(html: String?) {
+    draftState.value = draftState.value.copy(previewHtmlCode = html)
+  }
+
+  fun showMessage(msg: String) {
+    draftState.value = draftState.value.copy(snackbarMessage = msg)
+  }
+
+  fun clearSnackbar() {
+    draftState.value = draftState.value.copy(snackbarMessage = null)
+  }
+
+  override fun onCleared() {
+    super.onCleared()
+    voiceHelper.stopListening()
+    bridge.destroy()
+  }
+}
+
+enum class QuickActionType {
+  BUILD_WEBSITE,
+  GENERATE_IMAGES,
+  SEARCH_WEB,
+  VIDEO,
+  CODING,
+  HARD_PROMPTS,
+  ARENA_BATTLE,
+}
+
+private data class DraftOverlayState(
+  val promptText: String = "",
+  val pendingAttachment: AttachmentItem? = null,
+  val isListeningVoice: Boolean = false,
+  val voiceRmsAmplitude: Float = 0f,
+  val isStreaming: Boolean = false,
+  val isViewMoreExpanded: Boolean = false,
+  val mentionQuery: String? = null,
+  val modelFilterTab: ModelFilterTab = ModelFilterTab.TEXT,
+  val modelSearchQuery: String = "",
+  val isAttachSheetOpen: Boolean = false,
+  val isModalityMenuOpen: Boolean = false,
+  val isModelSheetOpen: Boolean = false,
+  val isLeaderboardOpen: Boolean = false,
+  val isSettingsOpen: Boolean = false,
+  val isArenaLoginOpen: Boolean = false,
+  val isIconPreviewOpen: Boolean = false,
+  val zoomedMediaUrl: String? = null,
+  val previewHtmlCode: String? = null,
+  val snackbarMessage: String? = null,
+)

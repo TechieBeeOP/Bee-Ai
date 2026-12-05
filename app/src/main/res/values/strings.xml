@@ -1,0 +1,33 @@
+<resources>
+    <string name="app_name">Bee Ai</string>
+    <string name="home_greeting">What would you like to do?</string>
+    <string name="ask_anything_hint">Ask anything...</string>
+    <string name="status_connected">Connected</string>
+    <string name="status_arena_live">Arena Live</string>
+    <string name="status_connecting">Connecting</string>
+    <string name="quick_build_website">Build a website</string>
+    <string name="quick_generate_images">Generate images</string>
+    <string name="quick_search_web">Search the Web</string>
+    <string name="quick_view_more">View more</string>
+    <string name="quick_video">Video</string>
+    <string name="quick_coding">Coding</string>
+    <string name="quick_hard_prompts">Hard Prompts</string>
+    <string name="quick_arena_battle">Arena Battle</string>
+    <string name="model_search_title">Search models</string>
+    <string name="model_search_hint">Search Arena.ai models...</string>
+    <string name="model_tip_banner">Tip: Type \"@\" to add up to 2 models and compare them side by side.</string>
+    <string name="connect_arena_account">Connect Arena.ai Account</string>
+    <string name="arena_leaderboard">Arena Leaderboard</string>
+    <string name="chat_history">Chat History</string>
+    <string name="new_chat">New Chat</string>
+    <string name="dark_theme">Dark Theme</string>
+    <string name="copy_code">Copy Code</string>
+    <string name="save_media">Save</string>
+    <string name="vote_left">👈 Left is better</string>
+    <string name="vote_right">👉 Right is better</string>
+    <string name="vote_tie">🤝 Tie</string>
+    <string name="vote_both_bad">👎 Both bad</string>
+    <string name="attach_camera">Camera</string>
+    <string name="attach_photos">Photos</string>
+    <string name="attach_files">Files</string>
+</resources>

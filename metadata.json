@@ -1,0 +1,6 @@
+{
+  "name": "Bee Ai",
+  "description": "Native frosted-glass Android AI companion wrapping Arena.ai workflows with local chat history, voice dictation, and multi-model Arena battles.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
