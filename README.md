@@ -35,9 +35,11 @@
 
 ---
 
-## 📸 Screens
+## 📸 Screenshots
 
-<!-- Add Bee AI screenshots here -->
+<p align="center">
+  <img src="screenshot.png" alt="Bee AI App Screenshot" width="100%"/>
+</p>
 
 ---
 
@@ -110,4 +112,3 @@ Select the `app` configuration and run the project on an Android emulator or phy
 ## 📄 License
 
 No license has been specified yet.
-
