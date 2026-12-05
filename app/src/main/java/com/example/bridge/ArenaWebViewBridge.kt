@@ -84,19 +84,17 @@ class ArenaWebViewBridge(
   private val bridgeBootstrapScript =
     """
     (function() {
-      if (window.__beeAiEngineReady) return;
-      window.__beeAiEngineReady = true;
+      if (window.__beeAiEngineVersion === 4) return;
+      window.__beeAiEngineVersion = 4;
 
       window.__beeAiState = {
-        baselineBlocks: [],
+        baselineResponses: [],
         lastPrompt: '',
-        lastEmittedTextA: '',
-        lastEmittedTextB: '',
-        lastEmittedMediaA: '',
-        lastEmittedMediaB: '',
+        lastEmittedText: '',
+        lastEmittedMedia: '',
         stableTicks: 0,
         activeTurn: false,
-        isDual: false
+        isImageMode: false
       };
 
       function isChallengeOrAuthGate() {
@@ -116,72 +114,88 @@ class ArenaWebViewBridge(
         return '';
       }
 
-      function getCleanBlockText(el) {
-        if (!el) return '';
-        var clone = el.cloneNode(true);
+      function stripCardHeaderNoise(rawText) {
+        if (!rawText) return '';
+        var lines = rawText.split('\n');
+        var filtered = [];
+        for (var i = 0; i < lines.length; i++) {
+          var t = lines[i].trim();
+          if (!t) continue;
+          if (/^Assistant\s*[AB]?$/i.test(t)) continue;
+          if (/^Model\s*[AB]$/i.test(t)) continue;
+          if (/^(A is better|B is better|Tie|Both are bad)$/i.test(t)) continue;
+          filtered.push(lines[i]);
+        }
+        return filtered.join('\n').trim();
+      }
+
+      function extractCardContent(cardEl) {
+        if (!cardEl) return { text: '', mediaUrl: '' };
+        var clone = cardEl.cloneNode(true);
         var noise = clone.querySelectorAll('button, svg, nav, [role="toolbar"], [aria-hidden="true"]');
         for (var i = 0; i < noise.length; i++) {
           noise[i].remove();
         }
-        return (clone.innerText || clone.textContent || '').trim();
-      }
+        var text = stripCardHeaderNoise(clone.innerText || clone.textContent || '');
 
-      function getBlockMedia(el) {
-        if (!el) return '';
-        var imgs = el.querySelectorAll('img');
+        var mediaUrl = '';
+        var imgs = cardEl.querySelectorAll('img');
         for (var j = 0; j < imgs.length; j++) {
           var src = imgs[j].currentSrc || imgs[j].src || '';
           if (src && src.indexOf('avatar') === -1 && src.indexOf('logo') === -1 && src.indexOf('icon') === -1 && src.indexOf('data:image/svg') === -1) {
-            if (imgs[j].naturalWidth === 0 || imgs[j].naturalWidth >= 150) {
-              return src;
+            if (imgs[j].naturalWidth === 0 || imgs[j].naturalWidth >= 120) {
+              mediaUrl = src;
+              break;
             }
           }
         }
-        return '';
+        return { text: text, mediaUrl: mediaUrl };
       }
 
-      function getAssistantCandidates() {
-        var selectors = [
-          '[data-message-author-role="assistant"]',
-          '[data-testid*="assistant"]',
-          '[data-testid*="bot-message"]',
-          '[class*="assistant" i]',
-          '.markdown',
-          '.prose'
-        ];
-        var found = [];
-        var seen = new Set();
-        for (var s = 0; s < selectors.length; s++) {
-          var list = document.querySelectorAll(selectors[s]);
-          for (var i = 0; i < list.length; i++) {
-            var el = list[i];
-            if (el.closest('header, nav, form, [role="dialog"], [role="listbox"]')) continue;
-            if (el.querySelector('textarea, input')) continue;
-            // Avoid parent wrappers if a child candidate is already inside
-            var isWrapper = false;
-            for (var k = 0; k < list.length; k++) {
-              if (list[k] !== el && el.contains(list[k])) {
-                isWrapper = true;
-                break;
+      function collectArenaResponseCards() {
+        var results = [];
+        var seenCards = new Set();
+
+        // Strategy 1: Match "Assistant", "Assistant A", or "Assistant B" card containers
+        var allEls = document.querySelectorAll('div, span, p, h3, h4');
+        for (var i = 0; i < allEls.length; i++) {
+          var el = allEls[i];
+          if (el.children.length > 0) continue;
+          var label = (el.textContent || '').trim();
+          if (/^Assistant(\s+[AB])?$/i.test(label)) {
+            var card = el.parentElement;
+            for (var depth = 0; depth < 5 && card; depth++) {
+              if (card.parentElement && (card.parentElement.scrollWidth > card.clientWidth || card.parentElement.children.length >= 2)) {
+                var preview = stripCardHeaderNoise(card.innerText || '');
+                if (preview.length > 0 || card.querySelector('img, .prose, .markdown')) {
+                  break;
+                }
               }
+              card = card.parentElement;
             }
-            if (!isWrapper && !seen.has(el)) {
-              seen.add(el);
-              found.push(el);
+            if (card && !seenCards.has(card) && !card.closest('form, nav, header')) {
+              seenCards.add(card);
+              var payload = extractCardContent(card);
+              var side = /Assistant\s+B/i.test(label) ? 'B' : 'A';
+              results.push({ side: side, text: payload.text, mediaUrl: payload.mediaUrl });
             }
           }
-          if (found.length > 0) break;
         }
-        return found;
-      }
 
-      function snapshotBaseline() {
-        var candidates = getAssistantCandidates();
-        var texts = [];
-        for (var i = 0; i < candidates.length; i++) {
-          texts.push(getCleanBlockText(candidates[i]));
+        if (results.length > 0) return results;
+
+        // Strategy 2: Fallback to direct chat markdown/prose blocks
+        var mdBlocks = document.querySelectorAll('[data-message-author-role="assistant"], .prose, .markdown');
+        for (var m = 0; m < mdBlocks.length; m++) {
+          var block = mdBlocks[m];
+          if (block.closest('header, nav, form, [role="dialog"], [role="listbox"]')) continue;
+          if (block.querySelector('textarea, input')) continue;
+          var p = extractCardContent(block);
+          if (p.text.length > 0 || p.mediaUrl.length > 0) {
+            results.push({ side: 'A', text: p.text, mediaUrl: p.mediaUrl });
+          }
         }
-        return texts;
+        return results;
       }
 
       function setReactTextareaValue(el, value) {
@@ -203,28 +217,19 @@ class ArenaWebViewBridge(
         }
       }
 
-      async function selectChatMode(chatMode) {
+      async function forceDirectSingleMode() {
         try {
-          var modeKeywords = {
-            'DIRECT': ['direct chat', 'direct'],
-            'SIDE_BY_SIDE': ['side-by-side', 'side by side'],
-            'BATTLE': ['battle']
-          };
-          var targets = modeKeywords[chatMode] || ['direct'];
           var clickables = document.querySelectorAll('button, [role="tab"], [role="menuitem"], a');
           for (var i = 0; i < clickables.length; i++) {
             var txt = (clickables[i].innerText || clickables[i].getAttribute('aria-label') || '').trim().toLowerCase();
-            if (!txt || txt.length > 28) continue;
-            for (var k = 0; k < targets.length; k++) {
-              if (txt === targets[k] || txt.indexOf(targets[k]) === 0) {
-                var selected = clickables[i].getAttribute('aria-selected') === 'true' ||
-                               clickables[i].getAttribute('data-state') === 'active';
-                if (!selected) {
-                  clickables[i].click();
-                  await new Promise(r => setTimeout(r, 250));
-                }
-                return;
+            if (txt === 'direct chat' || txt === 'direct') {
+              var selected = clickables[i].getAttribute('aria-selected') === 'true' ||
+                             clickables[i].getAttribute('data-state') === 'active';
+              if (!selected) {
+                clickables[i].click();
+                await new Promise(r => setTimeout(r, 260));
               }
+              return;
             }
           }
         } catch (e) {}
@@ -233,7 +238,7 @@ class ArenaWebViewBridge(
       async function selectModalityAndModel(modality, targetModelId, isMaxRouter) {
         try {
           var modKeywords = {
-            'IMAGE': ['image'],
+            'IMAGE': ['image', 'img'],
             'CODE': ['code', 'webdev'],
             'WEB_SEARCH': ['search', 'web'],
             'TEXT': ['text', 'chat'],
@@ -241,15 +246,26 @@ class ArenaWebViewBridge(
           };
           var targets = modKeywords[modality] || [];
           if (targets.length > 0) {
-            var tabButtons = document.querySelectorAll('button[role="tab"], button[aria-label], button');
-            for (var i = 0; i < tabButtons.length; i++) {
-              var label = ((tabButtons[i].innerText || '') + ' ' + (tabButtons[i].getAttribute('aria-label') || '')).trim().toLowerCase();
-              if (label.length > 24) continue;
-              for (var k = 0; k < targets.length; k++) {
-                if (label === targets[k] || label.indexOf(targets[k]) === 0) {
-                  tabButtons[i].click();
-                  await new Promise(r => setTimeout(r, 200));
-                  break;
+            var buttons = document.querySelectorAll('button');
+            for (var i = 0; i < buttons.length; i++) {
+              var bText = (buttons[i].innerText || '').trim().toLowerCase();
+              var bAria = (buttons[i].getAttribute('aria-label') || '').trim().toLowerCase();
+              if (bText.length <= 12 || bAria.length <= 24) {
+                for (var k = 0; k < targets.length; k++) {
+                  if (bText === targets[k] || bAria.indexOf(targets[k]) !== -1) {
+                    buttons[i].click();
+                    await new Promise(r => setTimeout(r, 200));
+                    var menuItems = document.querySelectorAll('[role="menuitem"], [role="option"], [role="dialog"] button');
+                    for (var mi = 0; mi < menuItems.length; mi++) {
+                      var mTxt = (menuItems[mi].innerText || '').toLowerCase();
+                      if (mTxt.indexOf(targets[k]) !== -1) {
+                        menuItems[mi].click();
+                        await new Promise(r => setTimeout(r, 200));
+                        break;
+                      }
+                    }
+                    break;
+                  }
                 }
               }
             }
@@ -259,16 +275,27 @@ class ArenaWebViewBridge(
 
           var desiredName = targetModelId.toLowerCase();
           var modelTrigger = document.querySelector('button[aria-haspopup="listbox"], button[aria-haspopup="dialog"], button[data-testid*="model"]');
+          if (!modelTrigger) {
+            var allBtns = document.querySelectorAll('button');
+            for (var b = 0; b < allBtns.length; b++) {
+              var t = (allBtns[b].innerText || '').trim().toLowerCase();
+              if (t === 'model' || t.indexOf('model') === 0 || t.indexOf('gemini') !== -1 || t.indexOf('gpt') !== -1 || t.indexOf('claude') !== -1) {
+                modelTrigger = allBtns[b];
+                break;
+              }
+            }
+          }
+
           if (modelTrigger) {
             var currentLabel = (modelTrigger.innerText || '').toLowerCase();
             if (currentLabel.indexOf(desiredName) === -1) {
               modelTrigger.click();
-              await new Promise(r => setTimeout(r, 320));
+              await new Promise(r => setTimeout(r, 300));
 
               var searchInput = document.querySelector('input[placeholder*="Search" i], input[type="search"]');
               if (searchInput) {
                 setReactTextareaValue(searchInput, targetModelId);
-                await new Promise(r => setTimeout(r, 250));
+                await new Promise(r => setTimeout(r, 240));
               }
 
               var options = document.querySelectorAll('[role="option"], [data-model-id], [role="dialog"] button, [role="listbox"] button');
@@ -317,7 +344,7 @@ class ArenaWebViewBridge(
         checkGate: function() {
           return isChallengeOrAuthGate();
         },
-        sendPrompt: async function(chatMode, modality, prompt, selectedModelsJson, isMaxRouter, attachmentBase64) {
+        sendPrompt: async function(modality, prompt, selectedModelsJson, isMaxRouter, attachmentBase64) {
           var gate = isChallengeOrAuthGate();
           if (gate) {
             if (window.AndroidBeeBridge) {
@@ -335,37 +362,34 @@ class ArenaWebViewBridge(
           try { models = JSON.parse(selectedModelsJson || '[]'); } catch (e) {}
           var primaryId = models.length > 0 ? models[0] : 'max';
 
-          await selectChatMode(chatMode);
+          await forceDirectSingleMode();
           await selectModalityAndModel(modality, primaryId, isMaxRouter);
           await attachBase64ImageIfNeeded(attachmentBase64);
 
-          // Re-query textarea after mode/model switch in case React re-mounted it
           textarea = document.querySelector('textarea:not([disabled]), [contenteditable="true"]');
           if (!textarea) return 'NO_INPUT';
 
-          window.__beeAiState.baselineBlocks = snapshotBaseline();
+          var existing = collectArenaResponseCards();
+          window.__beeAiState.baselineResponses = existing.map(function(x) { return x.side + '::' + x.text + '::' + x.mediaUrl; });
           window.__beeAiState.lastPrompt = prompt.trim();
-          window.__beeAiState.lastEmittedTextA = '';
-          window.__beeAiState.lastEmittedTextB = '';
-          window.__beeAiState.lastEmittedMediaA = '';
-          window.__beeAiState.lastEmittedMediaB = '';
+          window.__beeAiState.lastEmittedText = '';
+          window.__beeAiState.lastEmittedMedia = '';
           window.__beeAiState.stableTicks = 0;
           window.__beeAiState.activeTurn = true;
-          window.__beeAiState.isDual = (chatMode === 'BATTLE' || chatMode === 'SIDE_BY_SIDE');
+          window.__beeAiState.isImageMode = (modality === 'IMAGE');
 
           setReactTextareaValue(textarea, prompt);
-          await new Promise(r => setTimeout(r, 220));
+          await new Promise(r => setTimeout(r, 240));
 
           var submitBtn = document.querySelector('button[type="submit"], button[aria-label*="Send" i], button[data-testid*="send"]');
           if (submitBtn && !submitBtn.disabled) {
             submitBtn.click();
           } else {
-            // Find any enabled button inside the prompt form/container
             var form = textarea.closest('form') || textarea.parentElement;
             var btns = form ? form.querySelectorAll('button') : [];
             var clicked = false;
             for (var b = btns.length - 1; b >= 0; b--) {
-              if (!btns[b].disabled && btns[b].type !== 'button') {
+              if (!btns[b].disabled) {
                 btns[b].click();
                 clicked = true;
                 break;
@@ -386,83 +410,66 @@ class ArenaWebViewBridge(
             return JSON.stringify({ idle: true });
           }
 
-          var candidates = getAssistantCandidates();
-          var base = window.__beeAiState.baselineBlocks;
-          var newBlocks = [];
+          var allCards = collectArenaResponseCards();
+          var base = window.__beeAiState.baselineResponses;
+          var freshCards = [];
 
-          for (var i = 0; i < candidates.length; i++) {
-            var txt = getCleanBlockText(candidates[i]);
-            var media = getBlockMedia(candidates[i]);
-            if (!txt && !media) continue;
-            if (txt === window.__beeAiState.lastPrompt) continue;
-            if (i < base.length && base[i] === txt && !media) continue;
-            newBlocks.push({ text: txt, mediaUrl: media });
+          for (var i = 0; i < allCards.length; i++) {
+            var sig = allCards[i].side + '::' + allCards[i].text + '::' + allCards[i].mediaUrl;
+            if (i < base.length && base[i] === sig) continue;
+            if (allCards[i].text === window.__beeAiState.lastPrompt && !allCards[i].mediaUrl) continue;
+            if (!allCards[i].text && !allCards[i].mediaUrl) continue;
+            freshCards.push(allCards[i]);
           }
 
-          if (newBlocks.length === 0) {
+          if (freshCards.length === 0) {
             return JSON.stringify({ waiting: true });
           }
 
-          var blockA = window.__beeAiState.isDual && newBlocks.length >= 2
-            ? newBlocks[newBlocks.length - 2]
-            : newBlocks[newBlocks.length - 1];
-          var blockB = window.__beeAiState.isDual && newBlocks.length >= 2
-            ? newBlocks[newBlocks.length - 1]
-            : { text: '', mediaUrl: '' };
+          // Pick the best single response card (prefer Assistant A or whichever has longer content/media)
+          var chosen = freshCards[0];
+          for (var j = 1; j < freshCards.length; j++) {
+            if (freshCards[j].mediaUrl && !chosen.mediaUrl) {
+              chosen = freshCards[j];
+            } else if (freshCards[j].side === 'A' && chosen.side !== 'A') {
+              chosen = freshCards[j];
+            }
+          }
+
+          var text = chosen.text || '';
+          var mediaUrl = chosen.mediaUrl || '';
 
           var changed =
-            blockA.text !== window.__beeAiState.lastEmittedTextA ||
-            blockA.mediaUrl !== window.__beeAiState.lastEmittedMediaA ||
-            blockB.text !== window.__beeAiState.lastEmittedTextB ||
-            blockB.mediaUrl !== window.__beeAiState.lastEmittedMediaB;
+            text !== window.__beeAiState.lastEmittedText ||
+            mediaUrl !== window.__beeAiState.lastEmittedMedia;
+
+          var hasUsefulOutput = (text.length > 0 || mediaUrl.length > 0);
+          var imageSatisfied = !window.__beeAiState.isImageMode || (mediaUrl.length > 0 || text.length > 25);
 
           if (changed) {
-            window.__beeAiState.lastEmittedTextA = blockA.text;
-            window.__beeAiState.lastEmittedMediaA = blockA.mediaUrl;
-            window.__beeAiState.lastEmittedTextB = blockB.text;
-            window.__beeAiState.lastEmittedMediaB = blockB.mediaUrl;
+            window.__beeAiState.lastEmittedText = text;
+            window.__beeAiState.lastEmittedMedia = mediaUrl;
             window.__beeAiState.stableTicks = 0;
-          } else if (blockA.text.length > 0 || blockA.mediaUrl.length > 0) {
+          } else if (hasUsefulOutput && imageSatisfied) {
             window.__beeAiState.stableTicks += 1;
           }
 
           var stopBtn = document.querySelector('button[aria-label*="Stop" i], button[data-testid*="stop"]');
           var isGenerating = !!stopBtn;
-          var isDone = !isGenerating && window.__beeAiState.stableTicks >= 4 && (blockA.text.length > 0 || blockA.mediaUrl.length > 0);
+          var requiredStableTicks = window.__beeAiState.isImageMode ? 6 : 3;
+          var isDone = !isGenerating && window.__beeAiState.stableTicks >= requiredStableTicks && hasUsefulOutput;
 
           if (isDone) {
             window.__beeAiState.activeTurn = false;
           }
 
           return JSON.stringify({
-            textA: blockA.text,
-            mediaUrlA: blockA.mediaUrl,
-            textB: blockB.text,
-            mediaUrlB: blockB.mediaUrl,
-            isDual: window.__beeAiState.isDual,
+            text: text,
+            mediaUrl: mediaUrl,
             isDone: isDone
           });
         },
         submitVote: function(voteType) {
-          try {
-            var map = {
-              'left': ['left', 'model a'],
-              'right': ['right', 'model b'],
-              'tie': ['tie'],
-              'both_bad': ['both bad', 'bad']
-            };
-            var keys = map[voteType] || [];
-            var btns = document.querySelectorAll('button');
-            for (var i = 0; i < btns.length; i++) {
-              var txt = (btns[i].innerText || '').toLowerCase();
-              for (var k = 0; k < keys.length; k++) {
-                if (txt.indexOf(keys[k]) !== -1) {
-                  btns[i].click();
-                  return true;
-                }
-              }
-            }
-          } catch (e) {}
           return false;
         },
         stopGeneration: function() {
@@ -619,13 +626,7 @@ class ArenaWebViewBridge(
   }
 
   fun submitVote(vote: BattleVote) {
-    mainHandler.post {
-      val safeVote = JSONObject.quote(vote.wireValue)
-      sharedWebView?.evaluateJavascript(
-        "window.BeeAiBridge && window.BeeAiBridge.submitVote($safeVote);",
-        null,
-      )
-    }
+    // Single-model mode active; comparison voting disabled
   }
 
   fun stopGeneration() {
@@ -650,10 +651,10 @@ class ArenaWebViewBridge(
     pollingJob?.cancel()
     val request =
       QueuedPromptRequest(
-        chatMode = chatMode,
+        chatMode = ChatMode.DIRECT,
         modality = modality,
         prompt = prompt,
-        selectedModels = selectedModels,
+        selectedModels = listOfNotNull(selectedModels.firstOrNull()),
         attachmentBase64 = attachmentBase64,
         attachmentName = attachmentName,
       )
@@ -664,7 +665,7 @@ class ArenaWebViewBridge(
     mainHandler.post {
       val wv = getSharedWebView()
       if (wv == null) {
-        emitFallbackError(request.chatMode, "WebView engine could not initialize. Tap Arena Live to verify.")
+        emitFallbackError("WebView engine could not initialize. Tap Arena Live to verify.")
         return@post
       }
 
@@ -673,22 +674,19 @@ class ArenaWebViewBridge(
       val resolvedModality = inferModality(request.modality, request.prompt)
       val primarySelected = request.selectedModels.firstOrNull() ?: ArenaCatalog.maxRouterModel
       val isMaxRouter = primarySelected.id == ArenaCatalog.MAX_ROUTER_ID
-      val routedModels =
-        request.selectedModels.map { model ->
-          if (model.id == ArenaCatalog.MAX_ROUTER_ID) {
-            ArenaCatalog.resolveMaxRouteTarget(resolvedModality, request.prompt)
-          } else {
-            model
-          }
+      val routedModel =
+        if (primarySelected.id == ArenaCatalog.MAX_ROUTER_ID) {
+          ArenaCatalog.resolveMaxRouteTarget(resolvedModality, request.prompt)
+        } else {
+          primarySelected
         }
-      val modelsJson = JSONArray().apply { routedModels.forEach { put(it.id) } }.toString()
+      val modelsJson = JSONArray().apply { put(routedModel.id) }.toString()
 
       val js =
         """
         (function() {
           if (!window.BeeAiBridge) return 'NOT_READY';
           window.BeeAiBridge.sendPrompt(
-            ${JSONObject.quote(request.chatMode.name)},
             ${JSONObject.quote(resolvedModality.name)},
             ${JSONObject.quote(request.prompt)},
             ${JSONObject.quote(modelsJson)},
@@ -713,7 +711,6 @@ class ArenaWebViewBridge(
 
   private fun startResponsePolling(request: QueuedPromptRequest) {
     pollingJob?.cancel()
-    val isDualMode = request.chatMode == ChatMode.BATTLE || request.chatMode == ChatMode.SIDE_BY_SIDE
 
     pollingJob =
       scope.launch {
@@ -745,7 +742,6 @@ class ArenaWebViewBridge(
                 if (obj.optBoolean("idle", false)) {
                   if (!sentPromptConfirmed && elapsedMs > 6000L) {
                     emitFallbackError(
-                      request.chatMode,
                       "Arena.ai input box was not ready. Tap Arena Live at the top to refresh session and try again.",
                     )
                     pollingJob?.cancel()
@@ -764,47 +760,25 @@ class ArenaWebViewBridge(
                         isDone = false,
                       )
                     )
-                    if (isDualMode) {
-                      onChunkCallback?.invoke(
-                        StreamUpdate(
-                          target = "B",
-                          text = "⏳ Arena.ai Model B is generating...",
-                          isDone = false,
-                        )
-                      )
-                    }
                   }
                   return@runCatching
                 }
 
-                val textA = obj.optString("textA")
-                val mediaUrlA = obj.optString("mediaUrlA")
-                val textB = obj.optString("textB")
-                val mediaUrlB = obj.optString("mediaUrlB")
+                val text = obj.optString("text")
+                val mediaUrl = obj.optString("mediaUrl")
                 val isDone = obj.optBoolean("isDone", false)
 
-                if (textA.isNotEmpty() || mediaUrlA.isNotEmpty() || textB.isNotEmpty() || mediaUrlB.isNotEmpty()) {
+                if (text.isNotEmpty() || mediaUrl.isNotEmpty()) {
                   sentPromptConfirmed = true
                   onChunkCallback?.invoke(
                     StreamUpdate(
                       target = "A",
-                      text = textA.ifEmpty { if (mediaUrlA.isNotEmpty()) "Generated image via Arena.ai" else "" },
-                      mediaUrl = mediaUrlA,
-                      mediaType = if (mediaUrlA.isNotEmpty()) "image" else "",
+                      text = text.ifEmpty { "Generated image via Arena.ai" },
+                      mediaUrl = mediaUrl,
+                      mediaType = if (mediaUrl.isNotEmpty()) "image" else "",
                       isDone = isDone,
                     )
                   )
-                  if (isDualMode) {
-                    onChunkCallback?.invoke(
-                      StreamUpdate(
-                        target = "B",
-                        text = textB.ifEmpty { if (mediaUrlB.isNotEmpty()) "Generated image via Arena.ai" else if (isDone) textA else "" },
-                        mediaUrl = mediaUrlB,
-                        mediaType = if (mediaUrlB.isNotEmpty()) "image" else "",
-                        isDone = isDone,
-                      )
-                    )
-                  }
                   if (isDone) {
                     CookieManager.getInstance().flush()
                     pollingJob?.cancel()
@@ -821,11 +795,8 @@ class ArenaWebViewBridge(
       }
   }
 
-  private fun emitFallbackError(chatMode: ChatMode, message: String) {
+  private fun emitFallbackError(message: String) {
     onChunkCallback?.invoke(StreamUpdate(target = "A", text = message, isDone = true))
-    if (chatMode == ChatMode.BATTLE || chatMode == ChatMode.SIDE_BY_SIDE) {
-      onChunkCallback?.invoke(StreamUpdate(target = "B", text = message, isDone = true))
-    }
   }
 
   private fun decodeJsString(raw: String?): String {
