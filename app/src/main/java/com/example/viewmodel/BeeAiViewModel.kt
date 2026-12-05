@@ -48,6 +48,7 @@ data class BeeAiUiState(
   val messages: List<MessageEntity> = emptyList(),
   val promptText: String = "",
   val pendingAttachment: AttachmentItem? = null,
+  val pendingAttachments: List<AttachmentItem> = emptyList(),
   val isListeningVoice: Boolean = false,
   val voiceRmsAmplitude: Float = 0f,
   val isStreaming: Boolean = false,
@@ -164,7 +165,8 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
           activeConversationId = convId,
           messages = msgs,
           promptText = draft.promptText,
-          pendingAttachment = draft.pendingAttachment,
+          pendingAttachment = draft.pendingAttachments.firstOrNull(),
+          pendingAttachments = draft.pendingAttachments,
           isListeningVoice = draft.isListeningVoice,
           voiceRmsAmplitude = draft.voiceRmsAmplitude,
           isStreaming = draft.isStreaming,
@@ -297,7 +299,7 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
     draftState.value =
       draftState.value.copy(
         promptText = "",
-        pendingAttachment = null,
+        pendingAttachments = emptyList(),
         isStreaming = false,
         mentionQuery = null,
       )
@@ -321,12 +323,40 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
   fun attachUri(uri: Uri, defaultName: String = "Attachment") {
     viewModelScope.launch {
       val item = AttachmentHelper.readAttachment(getApplication(), uri, defaultName)
-      draftState.value = draftState.value.copy(pendingAttachment = item, isAttachSheetOpen = false)
+      val updated = (draftState.value.pendingAttachments + item).distinctBy { it.uriString }
+      draftState.value =
+        draftState.value.copy(
+          pendingAttachments = updated,
+          isAttachSheetOpen = false,
+        )
     }
   }
 
+  fun attachUris(uris: List<Uri>) {
+    if (uris.isEmpty()) return
+    viewModelScope.launch {
+      val loaded =
+        uris.mapIndexed { idx, uri ->
+          AttachmentHelper.readAttachment(getApplication(), uri, "Attachment_${idx + 1}")
+        }
+      val updated = (draftState.value.pendingAttachments + loaded).distinctBy { it.uriString }
+      draftState.value =
+        draftState.value.copy(
+          pendingAttachments = updated,
+          isAttachSheetOpen = false,
+        )
+    }
+  }
+
+  fun removeAttachment(uriString: String) {
+    draftState.value =
+      draftState.value.copy(
+        pendingAttachments = draftState.value.pendingAttachments.filterNot { it.uriString == uriString }
+      )
+  }
+
   fun clearAttachment() {
-    draftState.value = draftState.value.copy(pendingAttachment = null)
+    draftState.value = draftState.value.copy(pendingAttachments = emptyList())
   }
 
   fun startVoiceListening() {
@@ -342,10 +372,20 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
   fun sendPrompt() {
     val state = uiState.value
     val prompt = state.promptText.trim()
-    val attachment = state.pendingAttachment
-    if (prompt.isEmpty() && attachment == null) return
+    val attachments = state.pendingAttachments
+    if (prompt.isEmpty() && attachments.isEmpty()) return
 
-    val finalPrompt = prompt.ifEmpty { "Analyze attached ${attachment?.displayName ?: "file"}" }
+    val finalPrompt =
+      prompt.ifEmpty {
+        if (attachments.size == 1) {
+          "Analyze attached ${attachments.first().displayName}"
+        } else {
+          "Analyze attached ${attachments.size} files: ${attachments.joinToString(", ") { it.displayName }}"
+        }
+      }
+    val combinedBase64 = attachments.joinToString("\n") { it.base64Payload }
+    val combinedNames = attachments.joinToString(", ") { it.displayName }
+    val firstAttachment = attachments.firstOrNull()
 
     val convId = state.activeConversationId ?: UUID.randomUUID().toString()
     activeConversationId.value = convId
@@ -384,7 +424,7 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
     draftState.value =
       draftState.value.copy(
         promptText = "",
-        pendingAttachment = null,
+        pendingAttachments = emptyList(),
         mentionQuery = null,
         isStreaming = true,
         isViewMoreExpanded = false,
@@ -406,8 +446,8 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
         role = MessageRole.USER,
         modelId = "user",
         content = finalPrompt,
-        attachmentUri = attachment?.uriString.orEmpty(),
-        attachmentName = attachment?.displayName.orEmpty(),
+        attachmentUri = firstAttachment?.uriString.orEmpty(),
+        attachmentName = combinedNames,
       )
 
       val modelA = modelsForTurn.first()
@@ -463,8 +503,8 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
         modality = state.modality,
         prompt = finalPrompt,
         selectedModels = modelsForTurn,
-        attachmentBase64 = attachment?.base64Payload.orEmpty(),
-        attachmentName = attachment?.displayName.orEmpty(),
+        attachmentBase64 = combinedBase64,
+        attachmentName = combinedNames,
       )
     }
   }
@@ -625,7 +665,7 @@ enum class QuickActionType {
 
 private data class DraftOverlayState(
   val promptText: String = "",
-  val pendingAttachment: AttachmentItem? = null,
+  val pendingAttachments: List<AttachmentItem> = emptyList(),
   val isListeningVoice: Boolean = false,
   val voiceRmsAmplitude: Float = 0f,
   val isStreaming: Boolean = false,
