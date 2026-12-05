@@ -93,7 +93,7 @@ Select the `app` configuration and run the project on an Android emulator or phy
 **Developed by TechieBeeOP**
 
 - GitHub: [@TechieBeeOP](https://github.com/TechieBeeOP)
-- Repository: [B AI](https://github.com/TechieBeeOP/Bee-Ai)
+- Repository: [BEE AI](https://github.com/TechieBeeOP/Bee-Ai)
 
 ## 📄 License
 
