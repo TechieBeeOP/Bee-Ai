@@ -84,8 +84,8 @@ class ArenaWebViewBridge(
   private val bridgeBootstrapScript =
     """
     (function() {
-      if (window.__beeAiEngineVersion === 8) return;
-      window.__beeAiEngineVersion = 8;
+      if (window.__beeAiEngineVersion === 11) return;
+      window.__beeAiEngineVersion = 11;
 
       window.__beeAiState = {
         baselineResponses: [],
@@ -94,7 +94,8 @@ class ArenaWebViewBridge(
         lastEmittedMedia: '',
         stableTicks: 0,
         activeTurn: false,
-        isImageMode: false
+        isImageMode: false,
+        syncQueue: Promise.resolve()
       };
 
       function isChallengeOrAuthGate() {
@@ -180,7 +181,6 @@ class ArenaWebViewBridge(
           }
         }
 
-        // If media is found, do not dump raw prompt/model labels as the result text
         if (mediaUrl) {
           text = 'Generated image';
         } else if (lastPrompt && text === lastPrompt.trim()) {
@@ -194,7 +194,6 @@ class ArenaWebViewBridge(
         var results = [];
         var seenCards = new Set();
 
-        // Look for response cards (including cards with download/edit buttons or Assistant labels)
         var allEls = document.querySelectorAll('div, span, p, h3, h4');
         for (var i = 0; i < allEls.length; i++) {
           var el = allEls[i];
@@ -224,26 +223,6 @@ class ArenaWebViewBridge(
           }
         }
 
-        // Also scan standalone large generated images on the page
-        var pageImgs = document.querySelectorAll('img');
-        for (var k = 0; k < pageImgs.length; k++) {
-          var im = pageImgs[k];
-          if (im.closest('form, nav, header, [role="dialog"]')) continue;
-          var r = im.getBoundingClientRect();
-          var iw = Math.max(im.naturalWidth || 0, r.width || 0);
-          var ih = Math.max(im.naturalHeight || 0, r.height || 0);
-          var isrc = im.currentSrc || im.src || '';
-          var ilower = isrc.toLowerCase();
-          if (ilower.indexOf('avatar') === -1 && ilower.indexOf('logo') === -1 && ilower.indexOf('icon') === -1 && ilower.indexOf('data:image/svg') === -1) {
-            if (iw >= 160 && ih >= 160) {
-              var resolvedUrl = imgToDataUrlIfBlob(im);
-              if (resolvedUrl) {
-                results.push({ side: 'A', text: 'Generated image', mediaUrl: resolvedUrl });
-              }
-            }
-          }
-        }
-
         if (results.length > 0) return results;
 
         var mdBlocks = document.querySelectorAll('[data-message-author-role="assistant"], .prose, .markdown');
@@ -257,6 +236,18 @@ class ArenaWebViewBridge(
           }
         }
         return results;
+      }
+
+      function realClick(el) {
+        if (!el) return;
+        try {
+          el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        } catch (e) {}
+        var opts = { bubbles: true, cancelable: true, view: window };
+        el.dispatchEvent(new PointerEvent('pointerdown', opts));
+        el.dispatchEvent(new MouseEvent('mousedown', opts));
+        el.click();
+        el.dispatchEvent(new MouseEvent('mouseup', opts));
       }
 
       function setReactTextareaValue(el, value) {
@@ -278,9 +269,17 @@ class ArenaWebViewBridge(
         }
       }
 
+      function isInsideBottomComposer(el) {
+        if (!el) return false;
+        var form = el.closest('form');
+        if (form) return true;
+        var rect = el.getBoundingClientRect();
+        return rect.top > window.innerHeight * 0.65;
+      }
+
       async function forceDirectSingleMode() {
         try {
-          var allBtns = document.querySelectorAll('button');
+          var allBtns = Array.from(document.querySelectorAll('button')).filter(isInsideBottomComposer);
           for (var i = 0; i < allBtns.length; i++) {
             var txt = (allBtns[i].innerText || '').trim().toLowerCase();
             if (txt === 'direct' || txt === 'direct chat') {
@@ -299,71 +298,114 @@ class ArenaWebViewBridge(
           }
 
           if (modeTrigger) {
-            modeTrigger.click();
-            await new Promise(r => setTimeout(r, 260));
+            realClick(modeTrigger);
+            await new Promise(r => setTimeout(r, 280));
 
-            var items = document.querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"], button, div[tabindex]');
+            var items = document.querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"], [role="menu"] button, [role="listbox"] button, [role="dialog"] button');
             for (var k = 0; k < items.length; k++) {
               var itemTxt = (items[k].innerText || '').trim().toLowerCase();
               if (itemTxt === 'direct' || itemTxt === 'direct chat' || itemTxt.indexOf('direct\n') === 0) {
-                items[k].click();
-                await new Promise(r => setTimeout(r, 300));
+                realClick(items[k]);
+                await new Promise(r => setTimeout(r, 280));
                 return;
               }
             }
+            document.body.click();
           }
         } catch (e) {}
+      }
+
+      function findModalityPillInComposer() {
+        var btns = Array.from(document.querySelectorAll('button')).filter(isInsideBottomComposer);
+        for (var i = 0; i < btns.length; i++) {
+          var b = btns[i];
+          var txt = (b.innerText || '').trim().toLowerCase();
+          var aria = (b.getAttribute('aria-label') || '').trim().toLowerCase();
+          if (
+            txt === 't' || txt === 'text' || txt === 'img' || txt === 'image' ||
+            txt === 'code' || txt === '</>' || txt === 'web' || txt === 'search' ||
+            txt === 'video' || txt === 'auto' || txt === 'a' ||
+            aria.indexOf('modality') !== -1 || aria.indexOf('mode') !== -1
+          ) {
+            return b;
+          }
+        }
+        return null;
       }
 
       async function selectModalityAndModel(modality, targetModelId, isMaxRouter) {
         try {
           var modConfig = {
-            'IMAGE': { pillMatch: ['img', 'image'], menuMatch: ['image', 'img'] },
-            'CODE': { pillMatch: ['code', 'webdev'], menuMatch: ['code', 'webdev'] },
-            'WEB_SEARCH': { pillMatch: ['web', 'search'], menuMatch: ['search', 'web'] },
-            'TEXT': { pillMatch: ['t', 'text'], menuMatch: ['text', 'chat'] },
-            'AUTO': null
+            'IMAGE': {
+              already: ['img', 'image'],
+              keywords: ['image', 'img', 'generate and edit images']
+            },
+            'CODE': {
+              already: ['code', '</>'],
+              keywords: ['code', 'generate websites and apps', 'webdev']
+            },
+            'WEB_SEARCH': {
+              already: ['web', 'search'],
+              keywords: ['web search', 'search', 'live sources']
+            },
+            'VIDEO': {
+              already: ['video'],
+              keywords: ['video', 'generate and edit videos']
+            },
+            'TEXT': {
+              already: ['t', 'text', 'text / chat'],
+              keywords: ['text / chat', 'text', 'chat']
+            },
+            'AUTO': {
+              already: ['auto', 'a'],
+              keywords: ['auto', 'auto-routes']
+            }
           };
+
           var cfg = modConfig[modality];
           if (cfg) {
-            var buttons = document.querySelectorAll('button');
-            var modTrigger = null;
-            for (var i = 0; i < buttons.length; i++) {
-              var bText = (buttons[i].innerText || '').trim().toLowerCase();
-              if (bText === 't' || bText === 'img' || bText === 'image' || bText === 'code' || bText === 'web' || bText === 'search') {
-                modTrigger = buttons[i];
-                break;
-              }
-            }
+            var modTrigger = findModalityPillInComposer();
             if (modTrigger) {
               var currentMod = (modTrigger.innerText || '').trim().toLowerCase();
-              if (cfg.pillMatch.indexOf(currentMod) === -1) {
-                modTrigger.click();
-                await new Promise(r => setTimeout(r, 250));
-                var menuItems = document.querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"], [role="dialog"] button');
+              if (cfg.already.indexOf(currentMod) === -1) {
+                realClick(modTrigger);
+                await new Promise(r => setTimeout(r, 280));
+
+                var menuItems = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"], [role="menu"] button, [role="listbox"] button, [role="dialog"] button, div[role="menu"] > div, div[role="listbox"] > div'));
+                var picked = false;
                 for (var mi = 0; mi < menuItems.length; mi++) {
                   var mTxt = (menuItems[mi].innerText || '').trim().toLowerCase();
-                  for (var mk = 0; mk < cfg.menuMatch.length; mk++) {
-                    if (mTxt === cfg.menuMatch[mk] || mTxt.indexOf(cfg.menuMatch[mk]) === 0) {
-                      menuItems[mi].click();
-                      await new Promise(r => setTimeout(r, 280));
+                  if (!mTxt || mTxt.length > 90) continue;
+                  for (var mk = 0; mk < cfg.keywords.length; mk++) {
+                    if (mTxt === cfg.keywords[mk] || mTxt.indexOf(cfg.keywords[mk]) !== -1) {
+                      realClick(menuItems[mi]);
+                      picked = true;
+                      await new Promise(r => setTimeout(r, 300));
                       break;
                     }
                   }
+                  if (picked) break;
+                }
+                if (!picked) {
+                  document.body.click();
                 }
               }
             }
           }
 
-          if (isMaxRouter) return;
+          if (!targetModelId || targetModelId === 'max') return;
 
           var desiredName = targetModelId.toLowerCase();
           var modelTrigger = null;
-          var allBtns = document.querySelectorAll('button');
-          for (var b = 0; b < allBtns.length; b++) {
+          var allBtns = Array.from(document.querySelectorAll('button')).filter(isInsideBottomComposer);
+          for (var b = allBtns.length - 1; b >= 0; b--) {
             var t = (allBtns[b].innerText || '').trim().toLowerCase();
-            if (t === 'model' || t.indexOf('model') === 0 || allBtns[b].getAttribute('aria-haspopup') === 'listbox' || allBtns[b].getAttribute('aria-haspopup') === 'dialog') {
-              if (t !== 'chat' && t !== 't' && t !== 'img') {
+            var hasPop = allBtns[b].getAttribute('aria-haspopup');
+            if (
+              t === 'model' || t.indexOf('model') === 0 ||
+              hasPop === 'listbox' || hasPop === 'dialog' || hasPop === 'menu'
+            ) {
+              if (t !== 'chat' && t !== 't' && t !== 'img' && t !== 'code' && t !== '</>' && t !== 'auto') {
                 modelTrigger = allBtns[b];
                 break;
               }
@@ -373,21 +415,21 @@ class ArenaWebViewBridge(
           if (modelTrigger) {
             var currentLabel = (modelTrigger.innerText || '').toLowerCase();
             if (currentLabel.indexOf(desiredName) === -1) {
-              modelTrigger.click();
-              await new Promise(r => setTimeout(r, 320));
+              realClick(modelTrigger);
+              await new Promise(r => setTimeout(r, 340));
 
-              var searchInput = document.querySelector('input[placeholder*="Search" i], input[type="search"]');
+              var searchInput = document.querySelector('input[placeholder*="Search" i], input[type="search"], [role="dialog"] input, [role="listbox"] input');
               if (searchInput) {
                 setReactTextareaValue(searchInput, targetModelId);
-                await new Promise(r => setTimeout(r, 250));
+                await new Promise(r => setTimeout(r, 260));
               }
 
-              var options = document.querySelectorAll('[role="option"], [data-model-id], [role="dialog"] button, [role="listbox"] button');
+              var options = document.querySelectorAll('[role="option"], [data-model-id], [role="dialog"] button, [role="listbox"] button, [role="menu"] button');
               for (var m = 0; m < options.length; m++) {
                 var optText = (options[m].innerText || '').trim().toLowerCase();
-                if (optText.indexOf(desiredName) !== -1) {
-                  options[m].click();
-                  await new Promise(r => setTimeout(r, 250));
+                if (optText && optText.indexOf(desiredName) !== -1) {
+                  realClick(options[m]);
+                  await new Promise(r => setTimeout(r, 260));
                   break;
                 }
               }
@@ -444,7 +486,15 @@ class ArenaWebViewBridge(
         checkGate: function() {
           return isChallengeOrAuthGate();
         },
+        syncSelection: function(modality, modelId, isMaxRouter) {
+          window.__beeAiState.syncQueue = window.__beeAiState.syncQueue.then(async function() {
+            if (isChallengeOrAuthGate()) return;
+            await forceDirectSingleMode();
+            await selectModalityAndModel(modality, modelId, isMaxRouter);
+          }).catch(function() {});
+        },
         sendPrompt: async function(modality, prompt, selectedModelsJson, isMaxRouter, attachmentBase64) {
+          await window.__beeAiState.syncQueue;
           var gate = isChallengeOrAuthGate();
           if (gate) {
             if (window.AndroidBeeBridge) {
@@ -483,14 +533,14 @@ class ArenaWebViewBridge(
 
           var submitBtn = document.querySelector('button[type="submit"], button[aria-label*="Send" i], button[data-testid*="send"]');
           if (submitBtn && !submitBtn.disabled) {
-            submitBtn.click();
+            realClick(submitBtn);
           } else {
             var form = textarea.closest('form') || textarea.parentElement;
             var btns = form ? form.querySelectorAll('button') : [];
             var clicked = false;
             for (var b = btns.length - 1; b >= 0; b--) {
               if (!btns[b].disabled) {
-                btns[b].click();
+                realClick(btns[b]);
                 clicked = true;
                 break;
               }
@@ -571,7 +621,7 @@ class ArenaWebViewBridge(
         stopGeneration: function() {
           window.__beeAiState.activeTurn = false;
           var stopBtn = document.querySelector('button[aria-label*="Stop" i], button[data-testid*="stop"]');
-          if (stopBtn) stopBtn.click();
+          if (stopBtn) realClick(stopBtn);
         },
         getAvailableModels: function() {
           try {
@@ -664,6 +714,26 @@ class ArenaWebViewBridge(
         sharedWebView = wv
         startGateWatchdog()
       }
+    }
+  }
+
+  fun syncSelectionToWeb(modality: Modality, model: ArenaModel) {
+    val isMax = model.id == ArenaCatalog.MAX_ROUTER_ID
+    mainHandler.post {
+      val wv = getSharedWebView() ?: return@post
+      wv.evaluateJavascript(bridgeBootstrapScript, null)
+      val js =
+        """
+        if (window.BeeAiBridge && window.BeeAiBridge.syncSelection) {
+          window.BeeAiBridge.syncSelection(
+            ${JSONObject.quote(modality.name)},
+            ${JSONObject.quote(model.id)},
+            $isMax
+          );
+        }
+        """
+          .trimIndent()
+      wv.evaluateJavascript(js, null)
     }
   }
 
