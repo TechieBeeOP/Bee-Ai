@@ -291,7 +291,6 @@ fun BeeAiAppScreen(viewModel: BeeAiViewModel) {
       }
     }
 
-    // Gemini-style '+' Bottom Sheet with exactly 3 options: Camera, Photos, Files
     if (uiState.isAttachSheetOpen) {
       AttachmentOptionsBottomSheet(
         onDismiss = { viewModel.setAttachSheetOpen(false) },
@@ -360,7 +359,9 @@ fun BeeAiAppScreen(viewModel: BeeAiViewModel) {
 
     if (uiState.isArenaLoginOpen) {
       ArenaLoginWebViewDialog(
-        onClose = { connected -> viewModel.closeArenaLogin(connected) }
+        bridge = viewModel.bridge,
+        challengeReason = uiState.challengeReason,
+        onClose = { connected -> viewModel.closeArenaLogin(connected) },
       )
     }
 
