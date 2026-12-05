@@ -45,13 +45,13 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --stacktrace
 
-      - name: Rename APK to BeeAi.apk
-        run: cp app/build/outputs/apk/debug/app-debug.apk BeeAi.apk
+      - name: Rename APK with version
+        run: cp app/build/outputs/apk/debug/app-debug.apk "BeeAi-v1.0.${{ github.run_number }}.apk"
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: BeeAi v1.0.${{ github.run_number }}
-          files: BeeAi.apk
+          files: BeeAi-v1.0.${{ github.run_number }}.apk
           make_latest: true
