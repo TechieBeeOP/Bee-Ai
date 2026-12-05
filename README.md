@@ -1,16 +1,16 @@
 
 <p align="center">
-  <img src="logo.png" alt="B AI Logo" width="150"/>
+  <img src="logo.png" alt="Bee AI Logo" width="280"/>
 </p>
 
-<h1 align="center">BEE AI</h1>
+<h1 align="center">Bee AI</h1>
 
 <p align="center">
   <strong>Your AI Companion. One Intelligent Experience.</strong>
 </p>
 
 <p align="center">
-  A modern native Android AI companion featuring a frosted-glass interface, Arena.ai workflows, local chat history, voice dictation, and multi-model AI battles.
+  A modern native Android AI companion featuring a premium frosted-glass interface, Arena.ai workflows, local chat history, voice dictation, and multi-model AI battles.
 </p>
 
 <p align="center">
@@ -28,30 +28,34 @@
 - 🧊 **Frosted Glass UI:** A modern translucent interface with a premium glass-inspired design.
 - 🤖 **AI Companion:** AI-powered conversations through Arena.ai workflows.
 - ⚔️ **Multi-Model Arena Battles:** Compare responses from multiple AI models.
-- 💬 **Local Chat History:** Keep conversations stored locally.
+- 💬 **Local Chat History:** Keep your conversations stored locally.
 - 🎙️ **Voice Dictation:** Interact with AI using voice input.
 - 📱 **Native Android Experience:** Built with Kotlin and Jetpack Compose.
 - ⚡ **Modern Architecture:** Powered by Android Jetpack libraries.
 
+---
+
 ## 📸 Screens
 
-<!-- Add screenshots here -->
+<!-- Add Bee AI screenshots here -->
 
 ---
 
 ## 🚀 Installation
 
 1. Visit the [Releases](https://github.com/TechieBeeOP/Bee-Ai/releases) page.
-2. Download the latest APK.
-3. Install it on your Android device.
-4. Allow installation from unknown sources if required.
-5. Open B AI and start exploring.
+2. Download the latest available APK.
+3. Install the APK on your Android device.
+4. Allow installation from unknown sources if requested.
+5. Open Bee AI and start exploring.
+
+---
 
 ## 🛠️ Build from Source
 
 ### Requirements
 
-- Android Studio (latest stable)
+- Android Studio (latest stable version)
 - JDK 17
 - Android SDK 36
 - Gradle (managed by the wrapper)
@@ -73,28 +77,37 @@ Create a `.env` file in the project root:
 GEMINI_API_KEY=your_gemini_api_key_here
 ```
 
+Configure the Gemini API key if required by your AI integration.
+
 **3. Open the project**
 
 Open the project in Android Studio and allow Gradle to sync.
 
 **4. Build and run**
 
-Select the `app` configuration and run the project on an Android emulator or physical device.
+Select the `app` configuration and run the project on an Android emulator or physical Android device.
+
+---
 
 ## 🔐 Security
 
-- Never commit API keys or private credentials.
+- Never commit API keys or private credentials to the repository.
 - Keep your `.env` file out of version control.
 - Store sensitive credentials in GitHub Secrets.
 - Never expose signing keys or passwords publicly.
+
+---
 
 ## 👨‍💻 Developer
 
 **Developed by TechieBeeOP**
 
 - GitHub: [@TechieBeeOP](https://github.com/TechieBeeOP)
-- Repository: [BEE AI](https://github.com/TechieBeeOP/Bee-Ai)
+- Repository: [Bee AI](https://github.com/TechieBeeOP/Bee-Ai)
+
+---
 
 ## 📄 License
 
 No license has been specified yet.
+
