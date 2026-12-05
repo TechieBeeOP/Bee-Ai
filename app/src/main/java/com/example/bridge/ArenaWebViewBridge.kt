@@ -84,8 +84,8 @@ class ArenaWebViewBridge(
   private val bridgeBootstrapScript =
     """
     (function() {
-      if (window.__beeAiEngineVersion === 11) return;
-      window.__beeAiEngineVersion = 11;
+      if (window.__beeAiEngineVersion === 12) return;
+      window.__beeAiEngineVersion = 12;
 
       window.__beeAiState = {
         baselineResponses: [],
