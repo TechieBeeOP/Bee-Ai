@@ -56,6 +56,8 @@ object AttachmentHelper {
         displayName = name,
         mimeType = mimeType,
         base64Payload = base64,
+        isImage = mimeType.startsWith("image/"),
+        isVideo = mimeType.startsWith("video/"),
       )
     }
 
