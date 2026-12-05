@@ -3,6 +3,9 @@ name: Build BeeAi APK
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -19,24 +22,17 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.3.1'
-
-      - name: Generate debug.keystore if missing
-        run: |
-          if [ ! -f "debug.keystore" ]; then
-            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          fi
 
       - name: Build Debug APK
         run: gradle assembleDebug --stacktrace
 
       - name: Rename APK to BeeAi.apk
-        run: |
-          cp app/build/outputs/apk/debug/app-debug.apk BeeAi.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk BeeAi.apk
 
-      - name: Upload BeeAi.apk Artifact
-        uses: actions/upload-artifact@v4
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
         with:
-          name: BeeAi-APK
-          path: BeeAi.apk
+          tag_name: v1.0.${{ github.run_number }}
+          name: BeeAi v1.0.${{ github.run_number }}
+          files: BeeAi.apk
+          make_latest: true
