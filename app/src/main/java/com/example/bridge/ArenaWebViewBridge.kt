@@ -2,15 +2,10 @@ package com.example.bridge
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.LinearGradient
-import android.graphics.Paint
-import android.graphics.RadialGradient
-import android.graphics.Shader
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -27,28 +22,32 @@ import com.example.model.ConnectionStatus
 import com.example.model.Modality
 import com.example.model.ModelCapability
 import com.example.model.ModelFilterTab
-import java.io.File
-import java.io.FileOutputStream
-import kotlin.math.cos
-import kotlin.math.sin
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
 data class StreamUpdate(
-  val target: String, // "A" or "B"
+  val target: String,
   val text: String,
   val mediaUrl: String = "",
   val mediaType: String = "",
   val isDone: Boolean = false,
+)
+
+private data class QueuedPromptRequest(
+  val chatMode: ChatMode,
+  val modality: Modality,
+  val prompt: String,
+  val selectedModels: List<ArenaModel>,
+  val attachmentBase64: String,
+  val attachmentName: String,
 )
 
 class ArenaWebViewBridge(
@@ -56,43 +55,280 @@ class ArenaWebViewBridge(
   private val scope: CoroutineScope,
 ) {
   private val mainHandler = Handler(Looper.getMainLooper())
-  private var bridgeWebView: WebView? = null
-  private var streamJob: Job? = null
-  private var activeStreamTimeoutJob: Job? = null
-  private var receivedLiveChunkForTurn = false
+  private var sharedWebView: WebView? = null
+  private var pollingJob: Job? = null
+  private var watchdogJob: Job? = null
+  private var pendingRequest: QueuedPromptRequest? = null
+  private var isChallengePopupVisible = false
+  private var lastChallengeTriggerMs = 0L
 
-  private val _connectionStatus = MutableStateFlow(ConnectionStatus.CONNECTED)
+  private val _connectionStatus = MutableStateFlow(ConnectionStatus.CONNECTING)
   val connectionStatus: StateFlow<ConnectionStatus> = _connectionStatus.asStateFlow()
 
   private val _availableModels = MutableStateFlow(ArenaCatalog.defaultModels)
   val availableModels: StateFlow<List<ArenaModel>> = _availableModels.asStateFlow()
 
+  private val _challengeReason = MutableStateFlow<String?>(null)
+  val challengeReason: StateFlow<String?> = _challengeReason.asStateFlow()
+
   private var onChunkCallback: ((StreamUpdate) -> Unit)? = null
   private var onOpenLoginCallback: (() -> Unit)? = null
+  private var onAutoCloseLoginCallback: (() -> Unit)? = null
+
+  companion object {
+    // Clean mobile Chrome User-Agent without '; wv' so Google OAuth & Cloudflare pass cleanly
+    private const val CHROME_MOBILE_UA =
+      "Mozilla/5.0 (Linux; Android 16; Pixel 9 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+  }
 
   private val bridgeBootstrapScript =
     """
     (function() {
-      if (window.__beeAiInitialized) return;
-      window.__beeAiInitialized = true;
-      window.BeeAiBridge = {
-        sendPrompt: function(chatMode, modality, prompt, selectedModelsJson, attachmentBase64) {
-          try {
-            var textarea = document.querySelector('textarea, [contenteditable="true"]');
-            if (textarea && window.location.hostname.indexOf('arena.ai') !== -1) {
-              var nativeInputValueSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
-              if (nativeInputValueSetter && nativeInputValueSetter.set && textarea.tagName === 'TEXTAREA') {
-                nativeInputValueSetter.set.call(textarea, prompt);
-                textarea.dispatchEvent(new Event('input', { bubbles: true }));
-              }
-              var submitBtn = document.querySelector('button[type="submit"], button[aria-label*="Send"], button[data-testid*="send"]');
-              if (submitBtn && !submitBtn.disabled) {
-                submitBtn.click();
-                return true;
+      if (window.__beeAiEngineReady) return;
+      window.__beeAiEngineReady = true;
+
+      window.__beeAiState = {
+        baselineAssistantCount: 0,
+        lastEmittedText: '',
+        lastEmittedMedia: '',
+        stableTicks: 0,
+        activeTurn: false
+      };
+
+      function isChallengeOrAuthGate() {
+        try {
+          var title = (document.title || '').toLowerCase();
+          var bodyText = (document.body && document.body.innerText ? document.body.innerText : '').toLowerCase();
+          var hasCfIframe = !!document.querySelector('iframe[src*="challenges.cloudflare.com"], iframe[src*="turnstile"], #cf-turnstile, .cf-turnstile, [id*="challenge-form"]');
+          if (hasCfIframe || title.indexOf('just a moment') !== -1 || bodyText.indexOf('verify you are human') !== -1 || bodyText.indexOf('checking your browser') !== -1) {
+            return 'cloudflare';
+          }
+          var hasLoginScreen = !!document.querySelector('input[type="password"], [data-testid*="login"], a[href*="/login"], button[data-provider="google"]');
+          var hasChatBox = !!document.querySelector('textarea, [contenteditable="true"]');
+          if (hasLoginScreen && !hasChatBox) {
+            return 'login';
+          }
+        } catch (e) {}
+        return '';
+      }
+
+      function countAssistantBlocks() {
+        var blocks = document.querySelectorAll('[data-message-author-role="assistant"], [data-testid*="assistant"], .prose, article');
+        return blocks.length;
+      }
+
+      function extractLatestAssistantPayload() {
+        var blocks = document.querySelectorAll('[data-message-author-role="assistant"], [data-testid*="assistant"], .prose, article');
+        if (!blocks || blocks.length === 0) return { text: '', mediaUrl: '', isGenerating: false };
+
+        var lastBlock = blocks[blocks.length - 1];
+        var clone = lastBlock.cloneNode(true);
+        var noise = clone.querySelectorAll('button, svg, nav, [role="toolbar"]');
+        for (var i = 0; i < noise.length; i++) {
+          noise[i].remove();
+        }
+        var text = (clone.innerText || '').trim();
+
+        var mediaUrl = '';
+        var imgs = lastBlock.querySelectorAll('img');
+        for (var j = 0; j < imgs.length; j++) {
+          var src = imgs[j].currentSrc || imgs[j].src || '';
+          if (src && src.indexOf('avatar') === -1 && src.indexOf('logo') === -1 && src.indexOf('icon') === -1 && (imgs[j].naturalWidth === 0 || imgs[j].naturalWidth >= 180)) {
+            mediaUrl = src;
+            break;
+          }
+        }
+
+        var stopBtn = document.querySelector('button[aria-label*="Stop"], button[data-testid*="stop"]');
+        return {
+          text: text,
+          mediaUrl: mediaUrl,
+          isGenerating: !!stopBtn
+        };
+      }
+
+      function setReactTextareaValue(el, value) {
+        if (!el) return;
+        el.focus();
+        if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+          var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+          var setter = Object.getOwnPropertyDescriptor(proto, 'value');
+          if (setter && setter.set) {
+            setter.set.call(el, value);
+          } else {
+            el.value = value;
+          }
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        } else {
+          el.innerText = value;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      }
+
+      async function selectModalityAndModel(modality, targetModelId, isMaxRouter) {
+        try {
+          // 1. Click modality tab if available (Text / Code / Image / Web)
+          var modKeywords = {
+            'IMAGE': ['image'],
+            'CODE': ['code'],
+            'WEB_SEARCH': ['search', 'web'],
+            'TEXT': ['text'],
+            'AUTO': []
+          };
+          var targets = modKeywords[modality] || [];
+          if (targets.length > 0) {
+            var tabButtons = document.querySelectorAll('button[role="tab"], button[aria-label]');
+            for (var i = 0; i < tabButtons.length; i++) {
+              var label = ((tabButtons[i].innerText || '') + ' ' + (tabButtons[i].getAttribute('aria-label') || '')).toLowerCase();
+              for (var k = 0; k < targets.length; k++) {
+                if (label.indexOf(targets[k]) !== -1) {
+                  tabButtons[i].click();
+                  await new Promise(r => setTimeout(r, 180));
+                  break;
+                }
               }
             }
-          } catch (e) {}
-          return false;
+          }
+
+          // 2. Open model selector dropdown if current pill does not match desired model
+          var desiredName = isMaxRouter ? 'max' : targetModelId.toLowerCase();
+          var modelTrigger = document.querySelector('button[aria-haspopup="listbox"], button[aria-haspopup="dialog"], button[data-testid*="model"]');
+          if (modelTrigger) {
+            var currentLabel = (modelTrigger.innerText || '').toLowerCase();
+            if (currentLabel.indexOf(desiredName) === -1) {
+              modelTrigger.click();
+              await new Promise(r => setTimeout(r, 320));
+
+              var searchInput = document.querySelector('input[placeholder*="Search" i], input[type="search"]');
+              if (searchInput && !isMaxRouter) {
+                setReactTextareaValue(searchInput, targetModelId);
+                await new Promise(r => setTimeout(r, 250));
+              }
+
+              var options = document.querySelectorAll('[role="option"], [data-model-id], button');
+              for (var m = 0; m < options.length; m++) {
+                var optText = (options[m].innerText || '').trim().toLowerCase();
+                if (isMaxRouter && (optText === 'max' || optText.indexOf('max\nrouter') === 0 || optText.indexOf('max router') === 0)) {
+                  options[m].click();
+                  await new Promise(r => setTimeout(r, 220));
+                  break;
+                } else if (!isMaxRouter && optText.indexOf(desiredName) !== -1) {
+                  options[m].click();
+                  await new Promise(r => setTimeout(r, 220));
+                  break;
+                }
+              }
+            }
+          }
+        } catch (e) {}
+      }
+
+      async function attachBase64ImageIfNeeded(base64Data) {
+        if (!base64Data || base64Data.length < 32) return;
+        try {
+          var fileInput = document.querySelector('input[type="file"]');
+          if (!fileInput) return;
+          var parts = base64Data.split(',');
+          var mime = 'image/png';
+          var raw = base64Data;
+          if (parts.length > 1) {
+            var match = parts[0].match(/:(.*?);/);
+            if (match) mime = match[1];
+            raw = parts[1];
+          }
+          var byteChars = atob(raw);
+          var byteNumbers = new Array(byteChars.length);
+          for (var i = 0; i < byteChars.length; i++) {
+            byteNumbers[i] = byteChars.charCodeAt(i);
+          }
+          var byteArray = new Uint8Array(byteNumbers);
+          var file = new File([byteArray], 'attachment.png', { type: mime });
+          var dt = new DataTransfer();
+          dt.items.add(file);
+          fileInput.files = dt.files;
+          fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+          await new Promise(r => setTimeout(r, 450));
+        } catch (e) {}
+      }
+
+      window.BeeAiBridge = {
+        checkGate: function() {
+          return isChallengeOrAuthGate();
+        },
+        sendPrompt: async function(chatMode, modality, prompt, selectedModelsJson, isMaxRouter, attachmentBase64) {
+          var gate = isChallengeOrAuthGate();
+          if (gate) {
+            if (window.AndroidBeeBridge) {
+              window.AndroidBeeBridge.onChallengeDetected(gate);
+            }
+            return 'GATE:' + gate;
+          }
+
+          var textarea = document.querySelector('textarea, [contenteditable="true"]');
+          if (!textarea) {
+            return 'NO_INPUT';
+          }
+
+          var models = [];
+          try { models = JSON.parse(selectedModelsJson || '[]'); } catch (e) {}
+          var primaryId = models.length > 0 ? models[0] : 'max';
+
+          await selectModalityAndModel(modality, primaryId, isMaxRouter);
+          await attachBase64ImageIfNeeded(attachmentBase64);
+
+          window.__beeAiState.baselineAssistantCount = countAssistantBlocks();
+          window.__beeAiState.lastEmittedText = '';
+          window.__beeAiState.lastEmittedMedia = '';
+          window.__beeAiState.stableTicks = 0;
+          window.__beeAiState.activeTurn = true;
+
+          setReactTextareaValue(textarea, prompt);
+          await new Promise(r => setTimeout(r, 180));
+
+          var submitBtn = document.querySelector('button[type="submit"], button[aria-label*="Send" i], button[data-testid*="send"]');
+          if (submitBtn && !submitBtn.disabled) {
+            submitBtn.click();
+          } else {
+            textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+          }
+          return 'SENT';
+        },
+        pollStream: function() {
+          var gate = isChallengeOrAuthGate();
+          if (gate) {
+            return JSON.stringify({ gate: gate });
+          }
+          if (!window.__beeAiState.activeTurn) {
+            return JSON.stringify({ idle: true });
+          }
+
+          var currentCount = countAssistantBlocks();
+          if (currentCount <= window.__beeAiState.baselineAssistantCount) {
+            return JSON.stringify({ waiting: true });
+          }
+
+          var payload = extractLatestAssistantPayload();
+          var changed = (payload.text !== window.__beeAiState.lastEmittedText) || (payload.mediaUrl !== window.__beeAiState.lastEmittedMedia);
+
+          if (changed) {
+            window.__beeAiState.lastEmittedText = payload.text;
+            window.__beeAiState.lastEmittedMedia = payload.mediaUrl;
+            window.__beeAiState.stableTicks = 0;
+          } else if (payload.text.length > 0 || payload.mediaUrl.length > 0) {
+            window.__beeAiState.stableTicks += 1;
+          }
+
+          var isDone = !payload.isGenerating && window.__beeAiState.stableTicks >= 4 && (payload.text.length > 0 || payload.mediaUrl.length > 0);
+          if (isDone) {
+            window.__beeAiState.activeTurn = false;
+          }
+
+          return JSON.stringify({
+            text: payload.text,
+            mediaUrl: payload.mediaUrl,
+            isDone: isDone
+          });
         },
         submitVote: function(voteType) {
           try {
@@ -116,32 +352,28 @@ class ArenaWebViewBridge(
           } catch (e) {}
           return false;
         },
-        getAvailableModels: function(modality) {
+        stopGeneration: function() {
+          window.__beeAiState.activeTurn = false;
+          var stopBtn = document.querySelector('button[aria-label*="Stop" i], button[data-testid*="stop"]');
+          if (stopBtn) stopBtn.click();
+        },
+        getAvailableModels: function() {
           try {
             var items = document.querySelectorAll('[data-model-id], [role="option"]');
             var out = [];
             for (var i = 0; i < items.length; i++) {
-              var name = (items[i].innerText || '').trim();
+              var name = (items[i].innerText || '').trim().split('\n')[0];
               if (name && name.length < 48) {
-                out.push({ id: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), name: name });
+                out.push({ id: name.toLowerCase().replace(/[^a-z0-9.-]+/g, '-'), name: name });
               }
             }
             if (out.length > 0 && window.AndroidBeeBridge) {
               window.AndroidBeeBridge.onModelsDiscovered(JSON.stringify(out));
             }
           } catch (e) {}
-        },
-        openArenaLogin: function() {
-          if (window.AndroidBeeBridge) {
-            window.AndroidBeeBridge.openArenaLogin();
-          }
-        },
-        onStreamChunk: function(target, text, mediaUrl) {
-          if (window.AndroidBeeBridge) {
-            window.AndroidBeeBridge.onStreamChunk(target || 'A', text || '', mediaUrl || '');
-          }
         }
       };
+
       if (window.AndroidBeeBridge) {
         window.AndroidBeeBridge.onBridgeReady(window.location.href || '');
       }
@@ -151,29 +383,52 @@ class ArenaWebViewBridge(
 
   @SuppressLint("SetJavaScriptEnabled")
   fun initializeHiddenBridge() {
-    if (bridgeWebView != null) return
+    if (sharedWebView != null) return
     mainHandler.post {
       runCatching {
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
+
         val wv =
           WebView(context.applicationContext).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
+            settings.userAgentString = CHROME_MOBILE_UA
             settings.cacheMode = WebSettings.LOAD_DEFAULT
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            settings.setSupportMultipleWindows(true)
+            settings.javaScriptCanOpenWindowsAutomatically = true
             cookieManager.setAcceptThirdPartyCookies(this, true)
+
             addJavascriptInterface(AndroidBridgeInterface(), "AndroidBeeBridge")
-            webChromeClient = WebChromeClient()
+
+            webChromeClient =
+              object : WebChromeClient() {
+                override fun onCreateWindow(
+                  view: WebView?,
+                  isDialog: Boolean,
+                  isUserGesture: Boolean,
+                  resultMsg: Message?,
+                ): Boolean {
+                  // Handle Google OAuth / login popup in the same WebView so session cookies persist
+                  val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                  transport.webView = this@apply
+                  resultMsg.sendToTarget()
+                  return true
+                }
+              }
+
             webViewClient =
               object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                   super.onPageFinished(view, url)
+                  CookieManager.getInstance().flush()
                   view?.evaluateJavascript(bridgeBootstrapScript, null)
                   if (url?.contains("arena.ai") == true) {
                     _connectionStatus.value = ConnectionStatus.ARENA_LIVE
                   }
+                  checkGateAndAutoResume()
                 }
 
                 override fun onReceivedError(
@@ -187,9 +442,44 @@ class ArenaWebViewBridge(
                   }
                 }
               }
+
             loadUrl("https://arena.ai")
           }
-        bridgeWebView = wv
+
+        sharedWebView = wv
+        startGateWatchdog()
+      }
+    }
+  }
+
+  /**
+   * Returns the single shared WebView instance so when Cloudflare Turnstile or Login pops up,
+   * the user solves the exact live challenge in-place and background generation resumes seamlessly.
+   */
+  fun getSharedWebView(): WebView? {
+    if (sharedWebView == null) {
+      initializeHiddenBridge()
+    }
+    return sharedWebView
+  }
+
+  fun detachSharedWebViewFromParent() {
+    mainHandler.post {
+      val wv = sharedWebView ?: return@post
+      (wv.parent as? ViewGroup)?.removeView(wv)
+    }
+  }
+
+  fun notifyPopupStateChanged(isOpen: Boolean) {
+    isChallengePopupVisible = isOpen
+    if (!isOpen) {
+      detachSharedWebViewFromParent()
+      CookieManager.getInstance().flush()
+      // Resume any queued prompt right after the user closes/solves verification
+      val queued = pendingRequest
+      if (queued != null) {
+        pendingRequest = null
+        mainHandler.postDelayed({ executePromptInWebView(queued) }, 450L)
       }
     }
   }
@@ -197,23 +487,25 @@ class ArenaWebViewBridge(
   fun registerCallbacks(
     onChunk: (StreamUpdate) -> Unit,
     onOpenLogin: () -> Unit,
+    onAutoCloseLogin: () -> Unit = {},
   ) {
     onChunkCallback = onChunk
     onOpenLoginCallback = onOpenLogin
+    onAutoCloseLoginCallback = onAutoCloseLogin
   }
 
   fun reloadArenaSession() {
     mainHandler.post {
       _connectionStatus.value = ConnectionStatus.CONNECTING
-      bridgeWebView?.loadUrl("https://arena.ai")
+      CookieManager.getInstance().flush()
+      sharedWebView?.loadUrl("https://arena.ai")
     }
   }
 
   fun getAvailableModels(modality: Modality) {
     mainHandler.post {
-      val safeModality = JSONObject.quote(modality.name)
-      bridgeWebView?.evaluateJavascript(
-        "window.BeeAiBridge && window.BeeAiBridge.getAvailableModels($safeModality);",
+      sharedWebView?.evaluateJavascript(
+        "window.BeeAiBridge && window.BeeAiBridge.getAvailableModels();",
         null,
       )
     }
@@ -222,7 +514,7 @@ class ArenaWebViewBridge(
   fun submitVote(vote: BattleVote) {
     mainHandler.post {
       val safeVote = JSONObject.quote(vote.wireValue)
-      bridgeWebView?.evaluateJavascript(
+      sharedWebView?.evaluateJavascript(
         "window.BeeAiBridge && window.BeeAiBridge.submitVote($safeVote);",
         null,
       )
@@ -230,8 +522,14 @@ class ArenaWebViewBridge(
   }
 
   fun stopGeneration() {
-    streamJob?.cancel()
-    activeStreamTimeoutJob?.cancel()
+    pollingJob?.cancel()
+    pendingRequest = null
+    mainHandler.post {
+      sharedWebView?.evaluateJavascript(
+        "window.BeeAiBridge && window.BeeAiBridge.stopGeneration();",
+        null,
+      )
+    }
   }
 
   fun sendPrompt(
@@ -242,145 +540,178 @@ class ArenaWebViewBridge(
     attachmentBase64: String,
     attachmentName: String,
   ) {
-    stopGeneration()
-    receivedLiveChunkForTurn = false
+    pollingJob?.cancel()
+    val request =
+      QueuedPromptRequest(
+        chatMode = chatMode,
+        modality = modality,
+        prompt = prompt,
+        selectedModels = selectedModels,
+        attachmentBase64 = attachmentBase64,
+        attachmentName = attachmentName,
+      )
+    executePromptInWebView(request)
+  }
 
-    val resolvedModality = inferModality(modality, prompt)
-    val routedModels =
-      selectedModels.map { model ->
-        if (model.id == ArenaCatalog.MAX_ROUTER_ID) {
-          ArenaCatalog.resolveMaxRouteTarget(resolvedModality, prompt)
-        } else {
-          model
-        }
-      }
-    val modelsJson =
-      JSONArray().apply { routedModels.forEach { put(it.id) } }.toString()
-
-    // Invoke window.BeeAiBridge.sendPrompt inside the Arena.ai WebView
+  private fun executePromptInWebView(request: QueuedPromptRequest) {
     mainHandler.post {
+      val wv = getSharedWebView()
+      if (wv == null) {
+        onChunkCallback?.invoke(
+          StreamUpdate(
+            target = "A",
+            text = "WebView engine could not initialize. Please tap Arena Live at the top to verify.",
+            isDone = true,
+          )
+        )
+        return@post
+      }
+
+      wv.evaluateJavascript(bridgeBootstrapScript, null)
+
+      val resolvedModality = inferModality(request.modality, request.prompt)
+      val primarySelected = request.selectedModels.firstOrNull() ?: ArenaCatalog.maxRouterModel
+      val isMaxRouter = primarySelected.id == ArenaCatalog.MAX_ROUTER_ID
+      val routedModels =
+        request.selectedModels.map { model ->
+          if (model.id == ArenaCatalog.MAX_ROUTER_ID) {
+            ArenaCatalog.resolveMaxRouteTarget(resolvedModality, request.prompt)
+          } else {
+            model
+          }
+        }
+      val modelsJson = JSONArray().apply { routedModels.forEach { put(it.id) } }.toString()
+
       val js =
         """
-        (function() {
-          if (window.BeeAiBridge) {
-            return window.BeeAiBridge.sendPrompt(
-              ${JSONObject.quote(chatMode.name)},
-              ${JSONObject.quote(modality.name)},
-              ${JSONObject.quote(prompt)},
-              ${JSONObject.quote(modelsJson)},
-              ${JSONObject.quote(attachmentBase64.take(24000))}
-            );
-          }
-          return false;
+        (async function() {
+          if (!window.BeeAiBridge) return 'NOT_READY';
+          return await window.BeeAiBridge.sendPrompt(
+            ${JSONObject.quote(request.chatMode.name)},
+            ${JSONObject.quote(resolvedModality.name)},
+            ${JSONObject.quote(request.prompt)},
+            ${JSONObject.quote(modelsJson)},
+            $isMaxRouter,
+            ${JSONObject.quote(request.attachmentBase64)}
+          );
         })();
         """
           .trimIndent()
 
-      val wv = bridgeWebView
-      if (wv != null && _connectionStatus.value == ConnectionStatus.ARENA_LIVE) {
-        wv.evaluateJavascript(js) { result ->
-          if (result != "true") {
-            runSimulationFallback(chatMode, modality, prompt, selectedModels, attachmentName)
-          } else {
-            // If Arena.ai DOM doesn't emit a live chunk within 2.5s (e.g., auth gate), fall back seamlessly
-            activeStreamTimeoutJob =
-              scope.launch {
-                delay(2500)
-                if (!receivedLiveChunkForTurn) {
-                  runSimulationFallback(chatMode, modality, prompt, selectedModels, attachmentName)
+      // Give async JS promise a brief moment and also start polling stream
+      wv.evaluateJavascript(js) { _ ->
+        startResponsePolling(request)
+      }
+    }
+  }
+
+  private fun startResponsePolling(request: QueuedPromptRequest) {
+    pollingJob?.cancel()
+    pollingJob =
+      scope.launch {
+        var elapsedMs = 0L
+        val maxTimeoutMs = 120_000L
+        var sentPromptConfirmed = false
+
+        while (isActive && elapsedMs < maxTimeoutMs) {
+          delay(450L)
+          elapsedMs += 450L
+
+          mainHandler.post {
+            val wv = sharedWebView ?: return@post
+            wv.evaluateJavascript("window.BeeAiBridge ? window.BeeAiBridge.pollStream() : '';") { raw ->
+              val clean = raw?.trim()?.removeSurrounding("\"")?.replace("\\\"", "\"")?.replace("\\\\", "\\") ?: ""
+              if (clean.isBlank() || clean == "null") return@evaluateJavascript
+
+              runCatching {
+                val obj = JSONObject(clean)
+                val gate = obj.optString("gate")
+                if (gate.isNotEmpty()) {
+                  pendingRequest = request
+                  triggerChallengePopup(gate)
+                  pollingJob?.cancel()
+                  return@runCatching
+                }
+
+                if (obj.optBoolean("waiting", false)) {
+                  sentPromptConfirmed = true
+                  if (elapsedMs == 900L) {
+                    onChunkCallback?.invoke(
+                      StreamUpdate(
+                        target = "A",
+                        text = "⏳ Arena.ai Max router is generating your response...",
+                        isDone = false,
+                      )
+                    )
+                  }
+                  return@runCatching
+                }
+
+                val text = obj.optString("text")
+                val mediaUrl = obj.optString("mediaUrl")
+                val isDone = obj.optBoolean("isDone", false)
+
+                if (text.isNotEmpty() || mediaUrl.isNotEmpty()) {
+                  sentPromptConfirmed = true
+                  onChunkCallback?.invoke(
+                    StreamUpdate(
+                      target = "A",
+                      text = text.ifEmpty { if (mediaUrl.isNotEmpty()) "Generated image via Arena.ai" else "" },
+                      mediaUrl = mediaUrl,
+                      mediaType = if (mediaUrl.isNotEmpty()) "image" else "",
+                      isDone = isDone,
+                    )
+                  )
+                  if (isDone) {
+                    CookieManager.getInstance().flush()
+                    pollingJob?.cancel()
+                  }
+                } else if (!sentPromptConfirmed && elapsedMs > 5000L) {
+                  // Page might still be loading or blocked by Cloudflare without iframe text
+                  pendingRequest = request
+                  triggerChallengePopup("verify")
+                  pollingJob?.cancel()
                 }
               }
+            }
           }
         }
-      } else {
-        runSimulationFallback(chatMode, modality, prompt, selectedModels, attachmentName)
       }
-    }
   }
 
-  private fun runSimulationFallback(
-    chatMode: ChatMode,
-    modality: Modality,
-    prompt: String,
-    selectedModels: List<ArenaModel>,
-    attachmentName: String,
-  ) {
-    streamJob?.cancel()
-    streamJob =
+  private fun startGateWatchdog() {
+    watchdogJob?.cancel()
+    watchdogJob =
       scope.launch {
-        val resolvedModality = inferModality(modality, prompt)
-        val rawA = selectedModels.getOrNull(0) ?: ArenaCatalog.maxRouterModel
-        val modelA =
-          if (rawA.id == ArenaCatalog.MAX_ROUTER_ID) {
-            ArenaCatalog.resolveMaxRouteTarget(resolvedModality, prompt)
-          } else {
-            rawA
-          }
-        val rawB =
-          selectedModels.getOrNull(1)
-            ?: ArenaCatalog.defaultModels.firstOrNull {
-              it.id != modelA.id && it.id != ArenaCatalog.MAX_ROUTER_ID
-            }
-            ?: ArenaCatalog.defaultModels[1]
-        val modelB =
-          if (rawB.id == ArenaCatalog.MAX_ROUTER_ID) {
-            ArenaCatalog.resolveMaxRouteTarget(resolvedModality, prompt)
-          } else {
-            rawB
-          }
-
-        val attachmentNote =
-          if (attachmentName.isNotBlank()) " (analyzing attached **$attachmentName**)" else ""
-
-        when (chatMode) {
-          ChatMode.DIRECT -> {
-            val (text, mediaPath, mediaType) =
-              buildModalityPayload(resolvedModality, prompt, modelA.name, attachmentNote, variant = 0)
-            streamText("A", text, mediaPath, mediaType)
-          }
-          ChatMode.BATTLE,
-          ChatMode.SIDE_BY_SIDE -> {
-            val payloadA =
-              buildModalityPayload(resolvedModality, prompt, modelA.name, attachmentNote, variant = 0)
-            val payloadB =
-              buildModalityPayload(resolvedModality, prompt, modelB.name, attachmentNote, variant = 1)
-            val jobA = launch {
-              streamText("A", payloadA.first, payloadA.second, payloadA.third)
-            }
-            val jobB = launch {
-              delay(120)
-              streamText("B", payloadB.first, payloadB.second, payloadB.third)
-            }
-            jobA.join()
-            jobB.join()
-          }
+        while (isActive) {
+          delay(1200L)
+          mainHandler.post { checkGateAndAutoResume() }
         }
       }
   }
 
-  private suspend fun streamText(
-    target: String,
-    fullText: String,
-    mediaPath: String,
-    mediaType: String,
-  ) {
-    val words = fullText.split(" ")
-    val builder = StringBuilder()
-    for (i in words.indices) {
-      if (i > 0) builder.append(' ')
-      builder.append(words[i])
-      val isLast = i == words.lastIndex
-      onChunkCallback?.invoke(
-        StreamUpdate(
-          target = target,
-          text = builder.toString(),
-          mediaUrl = if (isLast) mediaPath else "",
-          mediaType = if (isLast) mediaType else "",
-          isDone = isLast,
-        )
-      )
-      delay(22L)
+  private fun checkGateAndAutoResume() {
+    val wv = sharedWebView ?: return
+    wv.evaluateJavascript(bridgeBootstrapScript, null)
+    wv.evaluateJavascript("window.BeeAiBridge ? window.BeeAiBridge.checkGate() : '';") { raw ->
+      val gate = raw?.trim()?.removeSurrounding("\"").orEmpty()
+      if (gate.isNotEmpty() && gate != "null") {
+        triggerChallengePopup(gate)
+      } else if (isChallengePopupVisible && _challengeReason.value != null) {
+        // Challenge/login was just solved by the user! Auto-hide popup and resume queued prompt.
+        _challengeReason.value = null
+        CookieManager.getInstance().flush()
+        onAutoCloseLoginCallback?.invoke()
+      }
     }
+  }
+
+  private fun triggerChallengePopup(reason: String) {
+    val now = System.currentTimeMillis()
+    if (isChallengePopupVisible || now - lastChallengeTriggerMs < 2500L) return
+    lastChallengeTriggerMs = now
+    _challengeReason.value = reason
+    onOpenLoginCallback?.invoke()
   }
 
   private fun inferModality(selected: Modality, prompt: String): Modality {
@@ -399,255 +730,25 @@ class ArenaWebViewBridge(
         lower.contains("illustration") ||
         lower.contains("logo") ||
         lower.contains("render") ||
-        lower.contains("wallpaper") -> Modality.IMAGE
-      lower.contains("video") || lower.contains("animation") || lower.contains("clip") ->
-        Modality.VIDEO
+        lower.contains("wallpaper") ||
+        lower.contains("image") ||
+        lower.contains("ছবি") -> Modality.IMAGE
       lower.contains("search") ||
         lower.contains("latest") ||
         lower.contains("news") ||
         lower.contains("today") ||
-        lower.contains("web") -> Modality.WEB_SEARCH
+        lower.contains("তারিখ") -> Modality.WEB_SEARCH
       else -> Modality.TEXT
     }
   }
 
-  private suspend fun buildModalityPayload(
-    modality: Modality,
-    prompt: String,
-    modelName: String,
-    attachmentNote: String,
-    variant: Int,
-  ): Triple<String, String, String> {
-    return when (modality) {
-      Modality.CODE -> {
-        val codeText =
-          if (variant == 0) {
-            """
-            Here is a responsive, production-ready web build for **"$prompt"**$attachmentNote:
-
-            - **Glassmorphic Hero & Live Status** with soft mesh lighting
-            - **Zero-dependency HTML5 + CSS Grid** ready for instant preview
-
-            ```html
-            <!DOCTYPE html>
-            <html lang="en">
-            <head>
-              <meta charset="UTF-8" />
-              <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-              <title>Bee Ai Studio</title>
-              <style>
-                body {
-                  margin: 0; font-family: system-ui, sans-serif; color: #1e1b4b;
-                  min-height: 100vh; display: grid; place-items: center;
-                  background: radial-gradient(circle at 20% 20%, #ede9fe, #e0e7ff 50%, #fce7f3);
-                }
-                .glass {
-                  background: rgba(255,255,255,0.74); backdrop-filter: blur(20px);
-                  border: 1px solid rgba(255,255,255,0.9); border-radius: 28px;
-                  padding: 36px; max-width: 440px; box-shadow: 0 24px 60px rgba(99,102,241,0.16);
-                  text-align: center;
-                }
-                .pill {
-                  display: inline-block; padding: 6px 14px; border-radius: 999px;
-                  background: #6366f1; color: white; font-weight: 600; font-size: 13px;
-                }
-              </style>
-            </head>
-            <body>
-              <main class="glass">
-                <span class="pill">● Live Preview</span>
-                <h1>Bee Ai Web Builder</h1>
-                <p>Crafted cleanly for: ${prompt.take(60)}</p>
-              </main>
-            </body>
-            </html>
-            ```
-            """.trimIndent()
-          } else {
-            """
-            Here is an interactive component architecture for **"$prompt"**$attachmentNote:
-
-            ```kotlin
-            @Composable
-            fun GlassActionCard(title: String, onClick: () -> Unit) {
-              Surface(
-                onClick = onClick,
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.8f)),
-              ) {
-                Text(
-                  text = title,
-                  modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
-                  style = MaterialTheme.typography.titleMedium,
-                )
-              }
-            }
-            ```
-            """.trimIndent()
-          }
-        Triple(codeText, "", "")
-      }
-      Modality.IMAGE -> {
-        val filePath = renderProceduralArtwork(prompt, variant, isVideoPoster = false)
-        val caption =
-          if (variant == 0) {
-            "Generated high-resolution visual for **\"$prompt\"**$attachmentNote. Tap the artwork to zoom or save it directly to your device gallery."
-          } else {
-            "Alternative visual interpretation for **\"$prompt\"**$attachmentNote with luminous violet-cyan lighting. Tap to inspect full resolution."
-          }
-        Triple(caption, filePath, "image")
-      }
-      Modality.VIDEO -> {
-        val posterPath = renderProceduralArtwork(prompt, variant, isVideoPoster = true)
-        val caption =
-          "Synthesized 4-second **1080p** motion sequence for **\"$prompt\"**$attachmentNote.\n\n- **Frame Rate:** 24 fps\n- **Motion Profile:** Smooth orbital dolly\n- **Ready to preview or save frame**"
-        Triple(caption, posterPath, "video")
-      }
-      Modality.WEB_SEARCH -> {
-        val searchReply =
-          if (variant == 0) {
-            """
-            ### Live Web Synthesis for "$prompt"$attachmentNote
-
-            1. **Core Takeaway:** Current benchmarks and community consensus highlight faster multimodal routing, lower latency on mobile clients, and stronger tool-use reliability.
-            2. **Key Benchmarks:** Top Arena.ai Elo models exceed **1,380+ Elo** across Coding, Hard Prompts, and Vision categories.
-            3. **Sources Referenced:**
-               - `arena.ai/leaderboard` — Live crowdsourced Elo rankings
-               - `developer.android.com` — Edge-to-edge Jetpack Compose best practices
-            """.trimIndent()
-          } else {
-            """
-            ### Search Digest: "$prompt"$attachmentNote
-
-            - **Real-time Context:** Cross-checked recent technical notes and open-weight releases.
-            - **Practical Recommendation:** Compare reasoning vs. coding models side by side using `@` mentions or blind **Arena Battle** voting to validate output quality for your exact prompt.
-            """.trimIndent()
-          }
-        Triple(searchReply, "", "")
-      }
-      Modality.AUTO,
-      Modality.TEXT -> {
-        val textReply =
-          if (variant == 0) {
-            """
-            Here is a structured breakdown for **"$prompt"**$attachmentNote:
-
-            ### Key Insights
-            - **Clarity First:** Breaking the task into clear constraints yields noticeably higher accuracy across top Arena models.
-            - **Actionable Next Step:** You can refine this output inline, switch modality via **⚡**, or type `@` in the prompt bar to compare two models side by side.
-
-            > Powered by Bee Ai's Arena workflow engine (`$modelName`).
-            """.trimIndent()
-          } else {
-            """
-            Approaching **"$prompt"**$attachmentNote from a concise, practical angle:
-
-            1. **Start with the core objective** and verify edge cases early.
-            2. **Iterate rapidly** using Follow-up prompts or **Arena Battle** blind evaluation.
-            3. **Export cleanly** with one-tap Copy or Save actions right on the response card.
-            """.trimIndent()
-          }
-        Triple(textReply, "", "")
-      }
-    }
-  }
-
-  private suspend fun renderProceduralArtwork(
-    prompt: String,
-    variant: Int,
-    isVideoPoster: Boolean,
-  ): String =
-    withContext(Dispatchers.IO) {
-      val dir = File(context.cacheDir, "generated_media").apply { mkdirs() }
-      val file =
-        File(
-          dir,
-          "bee_${if (isVideoPoster) "vid" else "img"}_${System.currentTimeMillis()}_$variant.png",
-        )
-      val size = 840
-      val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-      val canvas = Canvas(bitmap)
-
-      val seed = (prompt.hashCode() + variant * 7919)
-      val bgColors =
-        if (variant == 0) {
-          intArrayOf(
-            Color.parseColor("#EDE9FE"),
-            Color.parseColor("#818CF8"),
-            Color.parseColor("#F472B6"),
-          )
-        } else {
-          intArrayOf(
-            Color.parseColor("#0F172A"),
-            Color.parseColor("#4F46E5"),
-            Color.parseColor("#06B6D4"),
-          )
-        }
-
-      val bgPaint =
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-          shader =
-            LinearGradient(
-              0f,
-              0f,
-              size.toFloat(),
-              size.toFloat(),
-              bgColors,
-              floatArrayOf(0f, 0.55f, 1f),
-              Shader.TileMode.CLAMP,
-            )
-        }
-      canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), bgPaint)
-
-      // Luminous orb shapes
-      for (i in 0 until 5) {
-        val angle = ((seed + i * 67) % 360) * Math.PI / 180.0
-        val cx = size * 0.5f + (cos(angle) * size * 0.22f).toFloat()
-        val cy = size * 0.48f + (sin(angle) * size * 0.22f).toFloat()
-        val radius = size * (0.28f - i * 0.03f)
-        val orbColor =
-          when ((i + variant) % 3) {
-            0 -> Color.argb(175, 167, 139, 250)
-            1 -> Color.argb(165, 103, 232, 249)
-            else -> Color.argb(155, 244, 114, 182)
-          }
-        val orbPaint =
-          Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader =
-              RadialGradient(
-                cx - radius * 0.25f,
-                cy - radius * 0.25f,
-                radius,
-                intArrayOf(Color.argb(230, 255, 255, 255), orbColor, Color.TRANSPARENT),
-                floatArrayOf(0f, 0.52f, 1f),
-                Shader.TileMode.CLAMP,
-              )
-          }
-        canvas.drawCircle(cx, cy, radius, orbPaint)
-      }
-
-      // Specular ring accent
-      val ringPaint =
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-          style = Paint.Style.STROKE
-          strokeWidth = 3f
-          color = Color.argb(140, 255, 255, 255)
-        }
-      canvas.drawCircle(size * 0.5f, size * 0.48f, size * 0.29f, ringPaint)
-
-      FileOutputStream(file).use { out ->
-        bitmap.compress(Bitmap.CompressFormat.PNG, 95, out)
-      }
-      bitmap.recycle()
-      file.absolutePath
-    }
-
   fun destroy() {
-    stopGeneration()
+    pollingJob?.cancel()
+    watchdogJob?.cancel()
     mainHandler.post {
-      bridgeWebView?.destroy()
-      bridgeWebView = null
+      detachSharedWebViewFromParent()
+      sharedWebView?.destroy()
+      sharedWebView = null
     }
   }
 
@@ -660,18 +761,8 @@ class ArenaWebViewBridge(
     }
 
     @JavascriptInterface
-    fun onStreamChunk(target: String, text: String, mediaUrl: String) {
-      receivedLiveChunkForTurn = true
-      activeStreamTimeoutJob?.cancel()
-      onChunkCallback?.invoke(
-        StreamUpdate(
-          target = target.ifBlank { "A" },
-          text = text,
-          mediaUrl = mediaUrl,
-          mediaType = if (mediaUrl.isNotBlank()) "image" else "",
-          isDone = false,
-        )
-      )
+    fun onChallengeDetected(reason: String) {
+      mainHandler.post { triggerChallengePopup(reason) }
     }
 
     @JavascriptInterface
@@ -700,16 +791,14 @@ class ArenaWebViewBridge(
           }
         }
         if (parsed.isNotEmpty()) {
-          val merged =
-            (ArenaCatalog.defaultModels + parsed).distinctBy { it.id }
-          _availableModels.value = merged
+          _availableModels.value = (ArenaCatalog.defaultModels + parsed).distinctBy { it.id }
         }
       }
     }
 
     @JavascriptInterface
     fun openArenaLogin() {
-      mainHandler.post { onOpenLoginCallback?.invoke() }
+      mainHandler.post { triggerChallengePopup("manual") }
     }
   }
 }
