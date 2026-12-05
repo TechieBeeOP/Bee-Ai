@@ -28,7 +28,6 @@ import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -62,6 +61,7 @@ data class BeeAiUiState(
   val isLeaderboardOpen: Boolean = false,
   val isSettingsOpen: Boolean = false,
   val isArenaLoginOpen: Boolean = false,
+  val challengeReason: String? = null,
   val isIconPreviewOpen: Boolean = false,
   val zoomedMediaUrl: String? = null,
   val previewHtmlCode: String? = null,
@@ -87,7 +87,7 @@ data class BeeAiUiState(
 class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
   private val prefsRepo = PreferencesRepository(application)
   private val chatRepo = ChatRepository(BeeAiDatabase.getInstance(application).beeAiDao())
-  private val bridge = ArenaWebViewBridge(application, viewModelScope)
+  val bridge = ArenaWebViewBridge(application, viewModelScope)
 
   private val activeConversationId = MutableStateFlow<String?>(null)
   private val draftState = MutableStateFlow(DraftOverlayState())
@@ -100,18 +100,10 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
   private val voiceHelper =
     VoiceRecognizerHelper(
       context = application,
-      onPartial = { partial ->
-        updatePromptText(partial)
-      },
-      onFinal = { finalText ->
-        updatePromptText(finalText)
-      },
-      onRms = { rms ->
-        draftState.value = draftState.value.copy(voiceRmsAmplitude = rms)
-      },
-      onError = { err ->
-        draftState.value = draftState.value.copy(snackbarMessage = err)
-      },
+      onPartial = { partial -> updatePromptText(partial) },
+      onFinal = { finalText -> updatePromptText(finalText) },
+      onRms = { rms -> draftState.value = draftState.value.copy(voiceRmsAmplitude = rms) },
+      onError = { err -> draftState.value = draftState.value.copy(snackbarMessage = err) },
       onFinished = {
         draftState.value = draftState.value.copy(isListeningVoice = false, voiceRmsAmplitude = 0f)
       },
@@ -121,6 +113,11 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
     bridge.registerCallbacks(
       onChunk = { update -> handleStreamUpdate(update) },
       onOpenLogin = { openArenaLogin() },
+      onAutoCloseLogin = {
+        if (draftState.value.isArenaLoginOpen) {
+          closeArenaLogin(connected = true)
+        }
+      },
     )
     bridge.initializeHiddenBridge()
   }
@@ -139,6 +136,7 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
         activeMessagesFlow,
         activeConversationId,
         draftState,
+        bridge.challengeReason,
       ) { values ->
         @Suppress("UNCHECKED_CAST")
         val prefs = values[0] as BeeAiPreferences
@@ -151,6 +149,7 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
         val msgs = values[4] as List<MessageEntity>
         val convId = values[5] as String?
         val draft = values[6] as DraftOverlayState
+        val challenge = values[7] as String?
 
         BeeAiUiState(
           isDarkTheme = prefs.isDarkTheme,
@@ -179,6 +178,7 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
           isLeaderboardOpen = draft.isLeaderboardOpen,
           isSettingsOpen = draft.isSettingsOpen,
           isArenaLoginOpen = draft.isArenaLoginOpen,
+          challengeReason = challenge,
           isIconPreviewOpen = draft.isIconPreviewOpen,
           zoomedMediaUrl = draft.zoomedMediaUrl,
           previewHtmlCode = draft.previewHtmlCode,
@@ -206,8 +206,7 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
   fun insertMentionModel(model: ArenaModel) {
     val current = draftState.value.promptText
     val atIndex = current.lastIndexOf('@')
-    val updatedPrompt =
-      if (atIndex >= 0) current.substring(0, atIndex).trimEnd() else current
+    val updatedPrompt = if (atIndex >= 0) current.substring(0, atIndex).trimEnd() else current
     val state = uiState.value
     viewModelScope.launch {
       if (state.primaryModelId != model.id) {
@@ -253,8 +252,7 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun toggleViewMore() {
-    draftState.value =
-      draftState.value.copy(isViewMoreExpanded = !draftState.value.isViewMoreExpanded)
+    draftState.value = draftState.value.copy(isViewMoreExpanded = !draftState.value.isViewMoreExpanded)
   }
 
   fun applyQuickAction(action: QuickActionType) {
@@ -347,8 +345,7 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
     val attachment = state.pendingAttachment
     if (prompt.isEmpty() && attachment == null) return
 
-    val finalPrompt =
-      prompt.ifEmpty { "Analyze attached ${attachment?.displayName ?: "file"}" }
+    val finalPrompt = prompt.ifEmpty { "Analyze attached ${attachment?.displayName ?: "file"}" }
 
     val convId = state.activeConversationId ?: UUID.randomUUID().toString()
     activeConversationId.value = convId
@@ -586,7 +583,6 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
     draftState.value = draftState.value.copy(isArenaLoginOpen = false)
     if (connected) {
       viewModelScope.launch { prefsRepo.setArenaAccountConnected(true) }
-      bridge.reloadArenaSession()
     }
   }
 
