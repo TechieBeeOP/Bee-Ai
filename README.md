@@ -1,22 +1,100 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
 
-# Run and deploy your AI Studio app
+<p align="center">
+  <img src="logo.png" alt="B AI Logo" width="150"/>
+</p>
 
-This contains everything you need to run your app locally.
+<h1 align="center">B AI</h1>
 
-View your app in AI Studio: https://ai.studio/apps/ec837f66-7c6d-45f3-9f9a-eccc291ba3cf
+<p align="center">
+  <strong>Your AI Companion. One Intelligent Experience.</strong>
+</p>
 
-## Run Locally
+<p align="center">
+  A modern native Android AI companion featuring a frosted-glass interface, Arena.ai workflows, local chat history, voice dictation, and multi-model AI battles.
+</p>
 
-**Prerequisites:**  [Android Studio](https://developer.android.com/studio)
+<p align="center">
+  <img src="https://img.shields.io/badge/Platform-Android-green?style=flat-square&logo=android"/>
+  <img src="https://img.shields.io/badge/Language-Kotlin-purple?style=flat-square&logo=kotlin"/>
+  <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-blue?style=flat-square"/>
+  <img src="https://img.shields.io/badge/Min%20SDK-24-orange?style=flat-square"/>
+  <img src="https://img.shields.io/badge/Target%20SDK-36-blue?style=flat-square"/>
+</p>
 
+---
 
-1. Open Android Studio
-2. Select **Open** and choose the directory containing this project
-3. Allow Android Studio to fix any incompatibilities as it imports the project.
-4. Create a file named `.env` in the project directory and set `GEMINI_API_KEY` in that file to your Gemini API key (see `.env.example` for an example)
-5. Remove this line from the app's `build.gradle.kts` file: `signingConfig = signingConfigs.getByName("debugConfig")`
-6. Run the app on an emulator or physical device
-7. If you have already published your app in AI Studio, please [request upload key reset](https://support.google.com/googleplay/android-developer/answer/9842756#zippy=%2Crequest-an-upload-key-reset) in Google Play Console.
+## ✨ Features
+
+- 🧊 **Frosted Glass UI:** A modern translucent interface with a premium glass-inspired design.
+- 🤖 **AI Companion:** AI-powered conversations through Arena.ai workflows.
+- ⚔️ **Multi-Model Arena Battles:** Compare responses from multiple AI models.
+- 💬 **Local Chat History:** Keep conversations stored locally.
+- 🎙️ **Voice Dictation:** Interact with AI using voice input.
+- 📱 **Native Android Experience:** Built with Kotlin and Jetpack Compose.
+- ⚡ **Modern Architecture:** Powered by Android Jetpack libraries.
+
+## 📸 Screens
+
+<!-- Add screenshots here -->
+
+---
+
+## 🚀 Installation
+
+1. Visit the [Releases](https://github.com/TechieBeeOP/Bee-Ai/releases) page.
+2. Download the latest APK.
+3. Install it on your Android device.
+4. Allow installation from unknown sources if required.
+5. Open B AI and start exploring.
+
+## 🛠️ Build from Source
+
+### Requirements
+
+- Android Studio (latest stable)
+- JDK 17
+- Android SDK 36
+- Gradle (managed by the wrapper)
+
+### Steps
+
+**1. Clone the repository**
+
+```bash
+git clone https://github.com/TechieBeeOP/Bee-Ai.git
+cd Bee-Ai
+```
+
+**2. Configure environment variables**
+
+Create a `.env` file in the project root:
+
+```env
+GEMINI_API_KEY=your_gemini_api_key_here
+```
+
+**3. Open the project**
+
+Open the project in Android Studio and allow Gradle to sync.
+
+**4. Build and run**
+
+Select the `app` configuration and run the project on an Android emulator or physical device.
+
+## 🔐 Security
+
+- Never commit API keys or private credentials.
+- Keep your `.env` file out of version control.
+- Store sensitive credentials in GitHub Secrets.
+- Never expose signing keys or passwords publicly.
+
+## 👨‍💻 Developer
+
+**Developed by TechieBeeOP**
+
+- GitHub: [@TechieBeeOP](https://github.com/TechieBeeOP)
+- Repository: [B AI](https://github.com/TechieBeeOP/Bee-Ai)
+
+## 📄 License
+
+No license has been specified yet.
