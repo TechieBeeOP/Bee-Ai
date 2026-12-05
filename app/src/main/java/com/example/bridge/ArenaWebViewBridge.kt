@@ -84,8 +84,8 @@ class ArenaWebViewBridge(
   private val bridgeBootstrapScript =
     """
     (function() {
-      if (window.__beeAiEngineVersion === 4) return;
-      window.__beeAiEngineVersion = 4;
+      if (window.__beeAiEngineVersion === 7) return;
+      window.__beeAiEngineVersion = 7;
 
       window.__beeAiState = {
         baselineResponses: [],
@@ -124,6 +124,7 @@ class ArenaWebViewBridge(
           if (/^Assistant\s*[AB]?$/i.test(t)) continue;
           if (/^Model\s*[AB]$/i.test(t)) continue;
           if (/^(A is better|B is better|Tie|Both are bad)$/i.test(t)) continue;
+          if (/^(Edit|Generating\.\.\.)$/i.test(t)) continue;
           filtered.push(lines[i]);
         }
         return filtered.join('\n').trim();
@@ -141,12 +142,17 @@ class ArenaWebViewBridge(
         var mediaUrl = '';
         var imgs = cardEl.querySelectorAll('img');
         for (var j = 0; j < imgs.length; j++) {
-          var src = imgs[j].currentSrc || imgs[j].src || '';
-          if (src && src.indexOf('avatar') === -1 && src.indexOf('logo') === -1 && src.indexOf('icon') === -1 && src.indexOf('data:image/svg') === -1) {
-            if (imgs[j].naturalWidth === 0 || imgs[j].naturalWidth >= 120) {
-              mediaUrl = src;
-              break;
-            }
+          var img = imgs[j];
+          var src = img.currentSrc || img.src || '';
+          if (!src || src.indexOf('data:image/svg') !== -1) continue;
+          var lower = src.toLowerCase();
+          if (lower.indexOf('avatar') !== -1 || lower.indexOf('logo') !== -1 || lower.indexOf('icon') !== -1) continue;
+          var rect = img.getBoundingClientRect();
+          var w = Math.max(img.naturalWidth || 0, rect.width || 0);
+          var h = Math.max(img.naturalHeight || 0, rect.height || 0);
+          if (w >= 90 || h >= 90 || src.indexOf('blob:') === 0 || src.indexOf('data:image/') === 0) {
+            mediaUrl = src;
+            break;
           }
         }
         return { text: text, mediaUrl: mediaUrl };
@@ -156,7 +162,6 @@ class ArenaWebViewBridge(
         var results = [];
         var seenCards = new Set();
 
-        // Strategy 1: Match "Assistant", "Assistant A", or "Assistant B" card containers
         var allEls = document.querySelectorAll('div, span, p, h3, h4');
         for (var i = 0; i < allEls.length; i++) {
           var el = allEls[i];
@@ -164,7 +169,11 @@ class ArenaWebViewBridge(
           var label = (el.textContent || '').trim();
           if (/^Assistant(\s+[AB])?$/i.test(label)) {
             var card = el.parentElement;
-            for (var depth = 0; depth < 5 && card; depth++) {
+            for (var depth = 0; depth < 6 && card; depth++) {
+              if (card.querySelector('img')) {
+                var payload = extractCardContent(card);
+                if (payload.mediaUrl || payload.text.length > 0) break;
+              }
               if (card.parentElement && (card.parentElement.scrollWidth > card.clientWidth || card.parentElement.children.length >= 2)) {
                 var preview = stripCardHeaderNoise(card.innerText || '');
                 if (preview.length > 0 || card.querySelector('img, .prose, .markdown')) {
@@ -175,24 +184,23 @@ class ArenaWebViewBridge(
             }
             if (card && !seenCards.has(card) && !card.closest('form, nav, header')) {
               seenCards.add(card);
-              var payload = extractCardContent(card);
+              var p = extractCardContent(card);
               var side = /Assistant\s+B/i.test(label) ? 'B' : 'A';
-              results.push({ side: side, text: payload.text, mediaUrl: payload.mediaUrl });
+              results.push({ side: side, text: p.text, mediaUrl: p.mediaUrl });
             }
           }
         }
 
         if (results.length > 0) return results;
 
-        // Strategy 2: Fallback to direct chat markdown/prose blocks
         var mdBlocks = document.querySelectorAll('[data-message-author-role="assistant"], .prose, .markdown');
         for (var m = 0; m < mdBlocks.length; m++) {
           var block = mdBlocks[m];
           if (block.closest('header, nav, form, [role="dialog"], [role="listbox"]')) continue;
           if (block.querySelector('textarea, input')) continue;
-          var p = extractCardContent(block);
-          if (p.text.length > 0 || p.mediaUrl.length > 0) {
-            results.push({ side: 'A', text: p.text, mediaUrl: p.mediaUrl });
+          var fb = extractCardContent(block);
+          if (fb.text.length > 0 || fb.mediaUrl.length > 0) {
+            results.push({ side: 'A', text: fb.text, mediaUrl: fb.mediaUrl });
           }
         }
         return results;
@@ -219,17 +227,36 @@ class ArenaWebViewBridge(
 
       async function forceDirectSingleMode() {
         try {
-          var clickables = document.querySelectorAll('button, [role="tab"], [role="menuitem"], a');
-          for (var i = 0; i < clickables.length; i++) {
-            var txt = (clickables[i].innerText || clickables[i].getAttribute('aria-label') || '').trim().toLowerCase();
-            if (txt === 'direct chat' || txt === 'direct') {
-              var selected = clickables[i].getAttribute('aria-selected') === 'true' ||
-                             clickables[i].getAttribute('data-state') === 'active';
-              if (!selected) {
-                clickables[i].click();
-                await new Promise(r => setTimeout(r, 260));
+          var allBtns = document.querySelectorAll('button');
+          for (var i = 0; i < allBtns.length; i++) {
+            var txt = (allBtns[i].innerText || '').trim().toLowerCase();
+            if (txt === 'direct' || txt === 'direct chat') {
+              var state = allBtns[i].getAttribute('data-state') || allBtns[i].getAttribute('aria-selected') || '';
+              if (state === 'active' || state === 'true') return;
+            }
+          }
+
+          var modeTrigger = null;
+          for (var j = 0; j < allBtns.length; j++) {
+            var label = (allBtns[j].innerText || '').trim().toLowerCase();
+            if (label === 'chat' || label === 'battle' || label === 'side-by-side' || label === 'side by side') {
+              modeTrigger = allBtns[j];
+              break;
+            }
+          }
+
+          if (modeTrigger) {
+            modeTrigger.click();
+            await new Promise(r => setTimeout(r, 260));
+
+            var items = document.querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"], button, div[tabindex]');
+            for (var k = 0; k < items.length; k++) {
+              var itemTxt = (items[k].innerText || '').trim().toLowerCase();
+              if (itemTxt === 'direct' || itemTxt === 'direct chat' || itemTxt.indexOf('direct\n') === 0) {
+                items[k].click();
+                await new Promise(r => setTimeout(r, 300));
+                return;
               }
-              return;
             }
           }
         } catch (e) {}
@@ -237,34 +264,38 @@ class ArenaWebViewBridge(
 
       async function selectModalityAndModel(modality, targetModelId, isMaxRouter) {
         try {
-          var modKeywords = {
-            'IMAGE': ['image', 'img'],
-            'CODE': ['code', 'webdev'],
-            'WEB_SEARCH': ['search', 'web'],
-            'TEXT': ['text', 'chat'],
-            'AUTO': []
+          var modConfig = {
+            'IMAGE': { pillMatch: ['img', 'image'], menuMatch: ['image', 'img'] },
+            'CODE': { pillMatch: ['code', 'webdev'], menuMatch: ['code', 'webdev'] },
+            'WEB_SEARCH': { pillMatch: ['web', 'search'], menuMatch: ['search', 'web'] },
+            'TEXT': { pillMatch: ['t', 'text'], menuMatch: ['text', 'chat'] },
+            'AUTO': null
           };
-          var targets = modKeywords[modality] || [];
-          if (targets.length > 0) {
+          var cfg = modConfig[modality];
+          if (cfg) {
             var buttons = document.querySelectorAll('button');
+            var modTrigger = null;
             for (var i = 0; i < buttons.length; i++) {
               var bText = (buttons[i].innerText || '').trim().toLowerCase();
-              var bAria = (buttons[i].getAttribute('aria-label') || '').trim().toLowerCase();
-              if (bText.length <= 12 || bAria.length <= 24) {
-                for (var k = 0; k < targets.length; k++) {
-                  if (bText === targets[k] || bAria.indexOf(targets[k]) !== -1) {
-                    buttons[i].click();
-                    await new Promise(r => setTimeout(r, 200));
-                    var menuItems = document.querySelectorAll('[role="menuitem"], [role="option"], [role="dialog"] button');
-                    for (var mi = 0; mi < menuItems.length; mi++) {
-                      var mTxt = (menuItems[mi].innerText || '').toLowerCase();
-                      if (mTxt.indexOf(targets[k]) !== -1) {
-                        menuItems[mi].click();
-                        await new Promise(r => setTimeout(r, 200));
-                        break;
-                      }
+              if (bText === 't' || bText === 'img' || bText === 'image' || bText === 'code' || bText === 'web' || bText === 'search') {
+                modTrigger = buttons[i];
+                break;
+              }
+            }
+            if (modTrigger) {
+              var currentMod = (modTrigger.innerText || '').trim().toLowerCase();
+              if (cfg.pillMatch.indexOf(currentMod) === -1) {
+                modTrigger.click();
+                await new Promise(r => setTimeout(r, 250));
+                var menuItems = document.querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"], [role="dialog"] button');
+                for (var mi = 0; mi < menuItems.length; mi++) {
+                  var mTxt = (menuItems[mi].innerText || '').trim().toLowerCase();
+                  for (var mk = 0; mk < cfg.menuMatch.length; mk++) {
+                    if (mTxt === cfg.menuMatch[mk] || mTxt.indexOf(cfg.menuMatch[mk]) === 0) {
+                      menuItems[mi].click();
+                      await new Promise(r => setTimeout(r, 280));
+                      break;
                     }
-                    break;
                   }
                 }
               }
@@ -274,12 +305,12 @@ class ArenaWebViewBridge(
           if (isMaxRouter) return;
 
           var desiredName = targetModelId.toLowerCase();
-          var modelTrigger = document.querySelector('button[aria-haspopup="listbox"], button[aria-haspopup="dialog"], button[data-testid*="model"]');
-          if (!modelTrigger) {
-            var allBtns = document.querySelectorAll('button');
-            for (var b = 0; b < allBtns.length; b++) {
-              var t = (allBtns[b].innerText || '').trim().toLowerCase();
-              if (t === 'model' || t.indexOf('model') === 0 || t.indexOf('gemini') !== -1 || t.indexOf('gpt') !== -1 || t.indexOf('claude') !== -1) {
+          var modelTrigger = null;
+          var allBtns = document.querySelectorAll('button');
+          for (var b = 0; b < allBtns.length; b++) {
+            var t = (allBtns[b].innerText || '').trim().toLowerCase();
+            if (t === 'model' || t.indexOf('model') === 0 || allBtns[b].getAttribute('aria-haspopup') === 'listbox' || allBtns[b].getAttribute('aria-haspopup') === 'dialog') {
+              if (t !== 'chat' && t !== 't' && t !== 'img') {
                 modelTrigger = allBtns[b];
                 break;
               }
@@ -290,12 +321,12 @@ class ArenaWebViewBridge(
             var currentLabel = (modelTrigger.innerText || '').toLowerCase();
             if (currentLabel.indexOf(desiredName) === -1) {
               modelTrigger.click();
-              await new Promise(r => setTimeout(r, 300));
+              await new Promise(r => setTimeout(r, 320));
 
               var searchInput = document.querySelector('input[placeholder*="Search" i], input[type="search"]');
               if (searchInput) {
                 setReactTextareaValue(searchInput, targetModelId);
-                await new Promise(r => setTimeout(r, 240));
+                await new Promise(r => setTimeout(r, 250));
               }
 
               var options = document.querySelectorAll('[role="option"], [data-model-id], [role="dialog"] button, [role="listbox"] button');
@@ -303,7 +334,7 @@ class ArenaWebViewBridge(
                 var optText = (options[m].innerText || '').trim().toLowerCase();
                 if (optText.indexOf(desiredName) !== -1) {
                   options[m].click();
-                  await new Promise(r => setTimeout(r, 220));
+                  await new Promise(r => setTimeout(r, 250));
                   break;
                 }
               }
@@ -317,26 +348,42 @@ class ArenaWebViewBridge(
         try {
           var fileInput = document.querySelector('input[type="file"]');
           if (!fileInput) return;
-          var parts = base64Data.split(',');
-          var mime = 'image/png';
-          var raw = base64Data;
-          if (parts.length > 1) {
-            var match = parts[0].match(/:(.*?);/);
-            if (match) mime = match[1];
-            raw = parts[1];
-          }
-          var byteChars = atob(raw);
-          var byteNumbers = new Array(byteChars.length);
-          for (var i = 0; i < byteChars.length; i++) {
-            byteNumbers[i] = byteChars.charCodeAt(i);
-          }
-          var byteArray = new Uint8Array(byteNumbers);
-          var file = new File([byteArray], 'attachment.png', { type: mime });
+
+          var entries = base64Data.split('\n').map(function(s) { return s.trim(); }).filter(function(s) { return s.length >= 32; });
+          if (entries.length === 0) return;
+
           var dt = new DataTransfer();
-          dt.items.add(file);
+          for (var idx = 0; idx < entries.length; idx++) {
+            var item = entries[idx];
+            var parts = item.split(',');
+            var mime = 'image/png';
+            var ext = 'png';
+            var raw = item;
+            if (parts.length > 1) {
+              var match = parts[0].match(/:(.*?);/);
+              if (match && match[1]) {
+                mime = match[1];
+                var sub = mime.split('/')[1] || 'png';
+                ext = sub.split('+')[0];
+              }
+              raw = parts[1];
+            }
+            var byteChars = atob(raw);
+            var byteNumbers = new Array(byteChars.length);
+            for (var i = 0; i < byteChars.length; i++) {
+              byteNumbers[i] = byteChars.charCodeAt(i);
+            }
+            var byteArray = new Uint8Array(byteNumbers);
+            var file = new File([byteArray], 'attachment_' + (idx + 1) + '.' + ext, { type: mime });
+            dt.items.add(file);
+          }
+
+          if (entries.length > 1) {
+            fileInput.multiple = true;
+          }
           fileInput.files = dt.files;
           fileInput.dispatchEvent(new Event('change', { bubbles: true }));
-          await new Promise(r => setTimeout(r, 450));
+          await new Promise(r => setTimeout(r, 550));
         } catch (e) {}
       }
 
@@ -376,7 +423,7 @@ class ArenaWebViewBridge(
           window.__beeAiState.lastEmittedMedia = '';
           window.__beeAiState.stableTicks = 0;
           window.__beeAiState.activeTurn = true;
-          window.__beeAiState.isImageMode = (modality === 'IMAGE');
+          window.__beeAiState.isImageMode = (modality === 'IMAGE' || (attachmentBase64 && attachmentBase64.length > 32));
 
           setReactTextareaValue(textarea, prompt);
           await new Promise(r => setTimeout(r, 240));
@@ -426,12 +473,9 @@ class ArenaWebViewBridge(
             return JSON.stringify({ waiting: true });
           }
 
-          // Pick the best single response card (prefer Assistant A or whichever has longer content/media)
-          var chosen = freshCards[0];
-          for (var j = 1; j < freshCards.length; j++) {
-            if (freshCards[j].mediaUrl && !chosen.mediaUrl) {
-              chosen = freshCards[j];
-            } else if (freshCards[j].side === 'A' && chosen.side !== 'A') {
+          var chosen = freshCards[freshCards.length - 1];
+          for (var j = 0; j < freshCards.length; j++) {
+            if (freshCards[j].mediaUrl) {
               chosen = freshCards[j];
             }
           }
@@ -444,7 +488,7 @@ class ArenaWebViewBridge(
             mediaUrl !== window.__beeAiState.lastEmittedMedia;
 
           var hasUsefulOutput = (text.length > 0 || mediaUrl.length > 0);
-          var imageSatisfied = !window.__beeAiState.isImageMode || (mediaUrl.length > 0 || text.length > 25);
+          var imageSatisfied = !window.__beeAiState.isImageMode || (mediaUrl.length > 0 || text.length > 20);
 
           if (changed) {
             window.__beeAiState.lastEmittedText = text;
@@ -456,7 +500,7 @@ class ArenaWebViewBridge(
 
           var stopBtn = document.querySelector('button[aria-label*="Stop" i], button[data-testid*="stop"]');
           var isGenerating = !!stopBtn;
-          var requiredStableTicks = window.__beeAiState.isImageMode ? 6 : 3;
+          var requiredStableTicks = window.__beeAiState.isImageMode ? 4 : 3;
           var isDone = !isGenerating && window.__beeAiState.stableTicks >= requiredStableTicks && hasUsefulOutput;
 
           if (isDone) {
@@ -626,7 +670,7 @@ class ArenaWebViewBridge(
   }
 
   fun submitVote(vote: BattleVote) {
-    // Single-model mode active; comparison voting disabled
+    // Single-model mode active
   }
 
   fun stopGeneration() {
@@ -649,10 +693,16 @@ class ArenaWebViewBridge(
     attachmentName: String,
   ) {
     pollingJob?.cancel()
+    val effectiveModality =
+      if (attachmentBase64.isNotEmpty() && modality == Modality.AUTO) {
+        Modality.IMAGE
+      } else {
+        modality
+      }
     val request =
       QueuedPromptRequest(
         chatMode = ChatMode.DIRECT,
-        modality = modality,
+        modality = effectiveModality,
         prompt = prompt,
         selectedModels = listOfNotNull(selectedModels.firstOrNull()),
         attachmentBase64 = attachmentBase64,
