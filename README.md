@@ -3,7 +3,7 @@
   <img src="logo.png" alt="B AI Logo" width="150"/>
 </p>
 
-<h1 align="center">B AI</h1>
+<h1 align="center">BEE AI</h1>
 
 <p align="center">
   <strong>Your AI Companion. One Intelligent Experience.</strong>
