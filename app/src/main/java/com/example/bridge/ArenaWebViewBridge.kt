@@ -84,8 +84,8 @@ class ArenaWebViewBridge(
   private val bridgeBootstrapScript =
     """
     (function() {
-      if (window.__beeAiEngineVersion === 7) return;
-      window.__beeAiEngineVersion = 7;
+      if (window.__beeAiEngineVersion === 8) return;
+      window.__beeAiEngineVersion = 8;
 
       window.__beeAiState = {
         baselineResponses: [],
@@ -124,13 +124,37 @@ class ArenaWebViewBridge(
           if (/^Assistant\s*[AB]?$/i.test(t)) continue;
           if (/^Model\s*[AB]$/i.test(t)) continue;
           if (/^(A is better|B is better|Tie|Both are bad)$/i.test(t)) continue;
-          if (/^(Edit|Generating\.\.\.)$/i.test(t)) continue;
+          if (/^(Edit|Generating\.\.\.|Got it)$/i.test(t)) continue;
+          if (/^(wan\d[\w.-]*|flux[\w.-]*|muse[\w.-]*|qwen[\w.-]*|imagen[\w.-]*|gpt[\w.-]*|gemini[\w.-]*)$/i.test(t)) continue;
           filtered.push(lines[i]);
         }
         return filtered.join('\n').trim();
       }
 
-      function extractCardContent(cardEl) {
+      function imgToDataUrlIfBlob(img) {
+        try {
+          var src = img.currentSrc || img.src || '';
+          if (!src) return '';
+          if (src.indexOf('data:image/') === 0 || src.indexOf('http://') === 0 || src.indexOf('https://') === 0) {
+            return src;
+          }
+          if (src.indexOf('blob:') === 0 && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+            var canvas = document.createElement('canvas');
+            canvas.width = img.naturalWidth;
+            canvas.height = img.naturalHeight;
+            var ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(img, 0, 0);
+              return canvas.toDataURL('image/png');
+            }
+          }
+          return src;
+        } catch (e) {
+          return img.currentSrc || img.src || '';
+        }
+      }
+
+      function extractCardContent(cardEl, lastPrompt) {
         if (!cardEl) return { text: '', mediaUrl: '' };
         var clone = cardEl.cloneNode(true);
         var noise = clone.querySelectorAll('button, svg, nav, [role="toolbar"], [aria-hidden="true"]');
@@ -151,17 +175,26 @@ class ArenaWebViewBridge(
           var w = Math.max(img.naturalWidth || 0, rect.width || 0);
           var h = Math.max(img.naturalHeight || 0, rect.height || 0);
           if (w >= 90 || h >= 90 || src.indexOf('blob:') === 0 || src.indexOf('data:image/') === 0) {
-            mediaUrl = src;
+            mediaUrl = imgToDataUrlIfBlob(img);
             break;
           }
         }
+
+        // If media is found, do not dump raw prompt/model labels as the result text
+        if (mediaUrl) {
+          text = 'Generated image';
+        } else if (lastPrompt && text === lastPrompt.trim()) {
+          text = '';
+        }
+
         return { text: text, mediaUrl: mediaUrl };
       }
 
-      function collectArenaResponseCards() {
+      function collectArenaResponseCards(lastPrompt) {
         var results = [];
         var seenCards = new Set();
 
+        // Look for response cards (including cards with download/edit buttons or Assistant labels)
         var allEls = document.querySelectorAll('div, span, p, h3, h4');
         for (var i = 0; i < allEls.length; i++) {
           var el = allEls[i];
@@ -171,7 +204,7 @@ class ArenaWebViewBridge(
             var card = el.parentElement;
             for (var depth = 0; depth < 6 && card; depth++) {
               if (card.querySelector('img')) {
-                var payload = extractCardContent(card);
+                var payload = extractCardContent(card, lastPrompt);
                 if (payload.mediaUrl || payload.text.length > 0) break;
               }
               if (card.parentElement && (card.parentElement.scrollWidth > card.clientWidth || card.parentElement.children.length >= 2)) {
@@ -184,9 +217,29 @@ class ArenaWebViewBridge(
             }
             if (card && !seenCards.has(card) && !card.closest('form, nav, header')) {
               seenCards.add(card);
-              var p = extractCardContent(card);
+              var p = extractCardContent(card, lastPrompt);
               var side = /Assistant\s+B/i.test(label) ? 'B' : 'A';
               results.push({ side: side, text: p.text, mediaUrl: p.mediaUrl });
+            }
+          }
+        }
+
+        // Also scan standalone large generated images on the page
+        var pageImgs = document.querySelectorAll('img');
+        for (var k = 0; k < pageImgs.length; k++) {
+          var im = pageImgs[k];
+          if (im.closest('form, nav, header, [role="dialog"]')) continue;
+          var r = im.getBoundingClientRect();
+          var iw = Math.max(im.naturalWidth || 0, r.width || 0);
+          var ih = Math.max(im.naturalHeight || 0, r.height || 0);
+          var isrc = im.currentSrc || im.src || '';
+          var ilower = isrc.toLowerCase();
+          if (ilower.indexOf('avatar') === -1 && ilower.indexOf('logo') === -1 && ilower.indexOf('icon') === -1 && ilower.indexOf('data:image/svg') === -1) {
+            if (iw >= 160 && ih >= 160) {
+              var resolvedUrl = imgToDataUrlIfBlob(im);
+              if (resolvedUrl) {
+                results.push({ side: 'A', text: 'Generated image', mediaUrl: resolvedUrl });
+              }
             }
           }
         }
@@ -198,7 +251,7 @@ class ArenaWebViewBridge(
           var block = mdBlocks[m];
           if (block.closest('header, nav, form, [role="dialog"], [role="listbox"]')) continue;
           if (block.querySelector('textarea, input')) continue;
-          var fb = extractCardContent(block);
+          var fb = extractCardContent(block, lastPrompt);
           if (fb.text.length > 0 || fb.mediaUrl.length > 0) {
             results.push({ side: 'A', text: fb.text, mediaUrl: fb.mediaUrl });
           }
@@ -416,7 +469,7 @@ class ArenaWebViewBridge(
           textarea = document.querySelector('textarea:not([disabled]), [contenteditable="true"]');
           if (!textarea) return 'NO_INPUT';
 
-          var existing = collectArenaResponseCards();
+          var existing = collectArenaResponseCards(prompt);
           window.__beeAiState.baselineResponses = existing.map(function(x) { return x.side + '::' + x.text + '::' + x.mediaUrl; });
           window.__beeAiState.lastPrompt = prompt.trim();
           window.__beeAiState.lastEmittedText = '';
@@ -457,14 +510,13 @@ class ArenaWebViewBridge(
             return JSON.stringify({ idle: true });
           }
 
-          var allCards = collectArenaResponseCards();
+          var allCards = collectArenaResponseCards(window.__beeAiState.lastPrompt);
           var base = window.__beeAiState.baselineResponses;
           var freshCards = [];
 
           for (var i = 0; i < allCards.length; i++) {
             var sig = allCards[i].side + '::' + allCards[i].text + '::' + allCards[i].mediaUrl;
             if (i < base.length && base[i] === sig) continue;
-            if (allCards[i].text === window.__beeAiState.lastPrompt && !allCards[i].mediaUrl) continue;
             if (!allCards[i].text && !allCards[i].mediaUrl) continue;
             freshCards.push(allCards[i]);
           }
@@ -488,7 +540,7 @@ class ArenaWebViewBridge(
             mediaUrl !== window.__beeAiState.lastEmittedMedia;
 
           var hasUsefulOutput = (text.length > 0 || mediaUrl.length > 0);
-          var imageSatisfied = !window.__beeAiState.isImageMode || (mediaUrl.length > 0 || text.length > 20);
+          var imageSatisfied = !window.__beeAiState.isImageMode || !!mediaUrl;
 
           if (changed) {
             window.__beeAiState.lastEmittedText = text;
