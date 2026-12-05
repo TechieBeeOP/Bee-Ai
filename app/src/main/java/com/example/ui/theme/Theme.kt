@@ -1,112 +1,89 @@
 package com.example.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.graphics.Color
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 
-@Immutable
-data class BeeAiColors(
-  val isDark: Boolean,
-  val meshTop: Color,
-  val meshMid: Color,
-  val meshBottom: Color,
-  val glassSurface: Color,
-  val glassElevated: Color,
-  val glassBorder: Color,
-  val accentGlowBorder: Color,
-  val primaryAccent: Color,
-  val secondaryAccent: Color,
-  val textPrimary: Color,
-  val textSecondary: Color,
-  val userBubbleBg: Color,
-  val codeBg: Color,
-)
+val DisplayFontFamily: FontFamily = FontFamily.SansSerif
+val BodyFontFamily: FontFamily = FontFamily.SansSerif
+val MonoFontFamily: FontFamily = FontFamily.Monospace
 
-private val LightBeeColors =
-  BeeAiColors(
-    isDark = false,
-    meshTop = LightMeshTop,
-    meshMid = LightMeshMid,
-    meshBottom = LightMeshBottom,
-    glassSurface = LightGlassSurface,
-    glassElevated = LightGlassElevated,
-    glassBorder = LightGlassBorder,
-    accentGlowBorder = LightVioletBorder,
-    primaryAccent = LightPrimaryIndigo,
-    secondaryAccent = LightPrimaryViolet,
-    textPrimary = LightTextPrimary,
-    textSecondary = LightTextSecondary,
-    userBubbleBg = Color(0x306366F1),
-    codeBg = CodeBlockBgLight,
+val BeeAiTypography =
+  Typography(
+    displayLarge =
+      TextStyle(
+        fontFamily = DisplayFontFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 36.sp,
+        lineHeight = 44.sp,
+        letterSpacing = (-0.5).sp,
+      ),
+    headlineMedium =
+      TextStyle(
+        fontFamily = DisplayFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 24.sp,
+        lineHeight = 32.sp,
+        letterSpacing = (-0.25).sp,
+      ),
+    titleLarge =
+      TextStyle(
+        fontFamily = DisplayFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
+      ),
+    titleMedium =
+      TextStyle(
+        fontFamily = BodyFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+      ),
+    bodyLarge =
+      TextStyle(
+        fontFamily = BodyFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 15.sp,
+        lineHeight = 22.sp,
+      ),
+    bodyMedium =
+      TextStyle(
+        fontFamily = BodyFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+      ),
+    bodySmall =
+      TextStyle(
+        fontFamily = BodyFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+      ),
+    labelLarge =
+      TextStyle(
+        fontFamily = BodyFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+      ),
+    labelMedium =
+      TextStyle(
+        fontFamily = BodyFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+      ),
+    labelSmall =
+      TextStyle(
+        fontFamily = MonoFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
+      ),
   )
 
-private val DarkBeeColors =
-  BeeAiColors(
-    isDark = true,
-    meshTop = DarkOledBackground,
-    meshMid = DarkMeshAccent1,
-    meshBottom = DarkMeshAccent2,
-    glassSurface = DarkGlassSurface,
-    glassElevated = DarkGlassElevated,
-    glassBorder = DarkGlassBorder,
-    accentGlowBorder = Color(0x66A78BFA),
-    primaryAccent = DarkPrimaryViolet,
-    secondaryAccent = DarkPrimaryIndigo,
-    textPrimary = DarkTextPrimary,
-    textSecondary = DarkTextSecondary,
-    userBubbleBg = Color(0x387C3AED),
-    codeBg = CodeBlockBgDark,
-  )
-
-val LocalBeeAiColors = staticCompositionLocalOf { LightBeeColors }
-
-private val LightMaterialScheme =
-  lightColorScheme(
-    primary = LightPrimaryIndigo,
-    secondary = LightPrimaryViolet,
-    tertiary = OrbCyan,
-    background = LightMeshTop,
-    surface = LightGlassElevated,
-    onPrimary = Color.White,
-    onSecondary = Color.White,
-    onBackground = LightTextPrimary,
-    onSurface = LightTextPrimary,
-    onSurfaceVariant = LightTextSecondary,
-  )
-
-private val DarkMaterialScheme =
-  darkColorScheme(
-    primary = DarkPrimaryViolet,
-    secondary = DarkPrimaryIndigo,
-    tertiary = OrbCyan,
-    background = DarkOledBackground,
-    surface = DarkGlassElevated,
-    onPrimary = Color(0xFF140D26),
-    onSecondary = Color.White,
-    onBackground = DarkTextPrimary,
-    onSurface = DarkTextPrimary,
-    onSurfaceVariant = DarkTextSecondary,
-  )
-
-@Composable
-fun BeeAiTheme(
-  darkTheme: Boolean = isSystemInDarkTheme(),
-  content: @Composable () -> Unit,
-) {
-  val beeColors = if (darkTheme) DarkBeeColors else LightBeeColors
-  val colorScheme = if (darkTheme) DarkMaterialScheme else LightMaterialScheme
-
-  CompositionLocalProvider(LocalBeeAiColors provides beeColors) {
-    MaterialTheme(
-      colorScheme = colorScheme,
-      typography = Typography,
-      content = content,
-    )
-  }
-}
+val Typography: Typography = BeeAiTypography
