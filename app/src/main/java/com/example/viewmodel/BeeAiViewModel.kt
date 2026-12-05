@@ -235,6 +235,7 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
   fun selectModality(modality: Modality) {
     viewModelScope.launch { prefsRepo.setModality(modality) }
     draftState.value = draftState.value.copy(isModalityMenuOpen = false)
+    bridge.syncSelectionToWeb(modality, uiState.value.primaryModel)
     bridge.getAvailableModels(modality)
   }
 
@@ -251,6 +252,9 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
         }
       }
     }
+    if (!asSecondary) {
+      bridge.syncSelectionToWeb(state.modality, model)
+    }
   }
 
   fun toggleViewMore() {
@@ -262,26 +266,32 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
       when (action) {
         QuickActionType.BUILD_WEBSITE -> {
           prefsRepo.setModality(Modality.CODE)
+          bridge.syncSelectionToWeb(Modality.CODE, uiState.value.primaryModel)
           updatePromptText("Build a modern frosted-glass landing page website for a design studio")
         }
         QuickActionType.GENERATE_IMAGES -> {
           prefsRepo.setModality(Modality.IMAGE)
+          bridge.syncSelectionToWeb(Modality.IMAGE, uiState.value.primaryModel)
           updatePromptText("Generate an iridescent violet and cyan 3D glass sculpture in soft studio light")
         }
         QuickActionType.SEARCH_WEB -> {
           prefsRepo.setModality(Modality.WEB_SEARCH)
+          bridge.syncSelectionToWeb(Modality.WEB_SEARCH, uiState.value.primaryModel)
           updatePromptText("Search the web for the latest top-ranked AI models on Arena.ai")
         }
         QuickActionType.VIDEO -> {
           prefsRepo.setModality(Modality.VIDEO)
+          bridge.syncSelectionToWeb(Modality.VIDEO, uiState.value.primaryModel)
           updatePromptText("Generate a smooth orbital video of glowing crystal ribbons in lavender mist")
         }
         QuickActionType.CODING -> {
           prefsRepo.setModality(Modality.CODE)
+          bridge.syncSelectionToWeb(Modality.CODE, uiState.value.primaryModel)
           updatePromptText("Write a clean Jetpack Compose animated glass card component")
         }
         QuickActionType.HARD_PROMPTS -> {
           prefsRepo.setModality(Modality.TEXT)
+          bridge.syncSelectionToWeb(Modality.TEXT, uiState.value.primaryModel)
           updatePromptText("Explain how Elo ratings adapt to non-transitive model strengths in Arena battles")
         }
         QuickActionType.ARENA_BATTLE -> {
