@@ -1,0 +1,46 @@
+name: Auto Unzip beeai.zip
+
+on:
+  push:
+    paths:
+      - 'beeai.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract beeai.zip and clean up
+        run: |
+          if [ -f "beeai.zip" ]; then
+            unzip -o beeai.zip -d temp_extract
+            if [ -d "temp_extract/beeai" ]; then
+              cp -rf temp_extract/beeai/. .
+            else
+              cp -rf temp_extract/. .
+            fi
+            rm -rf temp_extract
+            rm -f beeai.zip
+          else
+            echo "beeai.zip not found!"
+            exit 1
+          fi
+
+      - name: Commit and push extracted files
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "Extract source files from beeai.zip"
+            git push
+          else
+            echo "No changes to commit"
+          fi
