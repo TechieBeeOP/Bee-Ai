@@ -32,6 +32,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 
 data class StreamUpdate(
   val target: String,
@@ -76,7 +77,6 @@ class ArenaWebViewBridge(
   private var onAutoCloseLoginCallback: (() -> Unit)? = null
 
   companion object {
-    // Clean mobile Chrome User-Agent without '; wv' so Google OAuth & Cloudflare pass cleanly
     private const val CHROME_MOBILE_UA =
       "Mozilla/5.0 (Linux; Android 16; Pixel 9 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
   }
@@ -88,11 +88,15 @@ class ArenaWebViewBridge(
       window.__beeAiEngineReady = true;
 
       window.__beeAiState = {
-        baselineAssistantCount: 0,
-        lastEmittedText: '',
-        lastEmittedMedia: '',
+        baselineBlocks: [],
+        lastPrompt: '',
+        lastEmittedTextA: '',
+        lastEmittedTextB: '',
+        lastEmittedMediaA: '',
+        lastEmittedMediaB: '',
         stableTicks: 0,
-        activeTurn: false
+        activeTurn: false,
+        isDual: false
       };
 
       function isChallengeOrAuthGate() {
@@ -112,39 +116,72 @@ class ArenaWebViewBridge(
         return '';
       }
 
-      function countAssistantBlocks() {
-        var blocks = document.querySelectorAll('[data-message-author-role="assistant"], [data-testid*="assistant"], .prose, article');
-        return blocks.length;
-      }
-
-      function extractLatestAssistantPayload() {
-        var blocks = document.querySelectorAll('[data-message-author-role="assistant"], [data-testid*="assistant"], .prose, article');
-        if (!blocks || blocks.length === 0) return { text: '', mediaUrl: '', isGenerating: false };
-
-        var lastBlock = blocks[blocks.length - 1];
-        var clone = lastBlock.cloneNode(true);
-        var noise = clone.querySelectorAll('button, svg, nav, [role="toolbar"]');
+      function getCleanBlockText(el) {
+        if (!el) return '';
+        var clone = el.cloneNode(true);
+        var noise = clone.querySelectorAll('button, svg, nav, [role="toolbar"], [aria-hidden="true"]');
         for (var i = 0; i < noise.length; i++) {
           noise[i].remove();
         }
-        var text = (clone.innerText || '').trim();
+        return (clone.innerText || clone.textContent || '').trim();
+      }
 
-        var mediaUrl = '';
-        var imgs = lastBlock.querySelectorAll('img');
+      function getBlockMedia(el) {
+        if (!el) return '';
+        var imgs = el.querySelectorAll('img');
         for (var j = 0; j < imgs.length; j++) {
           var src = imgs[j].currentSrc || imgs[j].src || '';
-          if (src && src.indexOf('avatar') === -1 && src.indexOf('logo') === -1 && src.indexOf('icon') === -1 && (imgs[j].naturalWidth === 0 || imgs[j].naturalWidth >= 180)) {
-            mediaUrl = src;
-            break;
+          if (src && src.indexOf('avatar') === -1 && src.indexOf('logo') === -1 && src.indexOf('icon') === -1 && src.indexOf('data:image/svg') === -1) {
+            if (imgs[j].naturalWidth === 0 || imgs[j].naturalWidth >= 150) {
+              return src;
+            }
           }
         }
+        return '';
+      }
 
-        var stopBtn = document.querySelector('button[aria-label*="Stop"], button[data-testid*="stop"]');
-        return {
-          text: text,
-          mediaUrl: mediaUrl,
-          isGenerating: !!stopBtn
-        };
+      function getAssistantCandidates() {
+        var selectors = [
+          '[data-message-author-role="assistant"]',
+          '[data-testid*="assistant"]',
+          '[data-testid*="bot-message"]',
+          '[class*="assistant" i]',
+          '.markdown',
+          '.prose'
+        ];
+        var found = [];
+        var seen = new Set();
+        for (var s = 0; s < selectors.length; s++) {
+          var list = document.querySelectorAll(selectors[s]);
+          for (var i = 0; i < list.length; i++) {
+            var el = list[i];
+            if (el.closest('header, nav, form, [role="dialog"], [role="listbox"]')) continue;
+            if (el.querySelector('textarea, input')) continue;
+            // Avoid parent wrappers if a child candidate is already inside
+            var isWrapper = false;
+            for (var k = 0; k < list.length; k++) {
+              if (list[k] !== el && el.contains(list[k])) {
+                isWrapper = true;
+                break;
+              }
+            }
+            if (!isWrapper && !seen.has(el)) {
+              seen.add(el);
+              found.push(el);
+            }
+          }
+          if (found.length > 0) break;
+        }
+        return found;
+      }
+
+      function snapshotBaseline() {
+        var candidates = getAssistantCandidates();
+        var texts = [];
+        for (var i = 0; i < candidates.length; i++) {
+          texts.push(getCleanBlockText(candidates[i]));
+        }
+        return texts;
       }
 
       function setReactTextareaValue(el, value) {
@@ -166,33 +203,61 @@ class ArenaWebViewBridge(
         }
       }
 
+      async function selectChatMode(chatMode) {
+        try {
+          var modeKeywords = {
+            'DIRECT': ['direct chat', 'direct'],
+            'SIDE_BY_SIDE': ['side-by-side', 'side by side'],
+            'BATTLE': ['battle']
+          };
+          var targets = modeKeywords[chatMode] || ['direct'];
+          var clickables = document.querySelectorAll('button, [role="tab"], [role="menuitem"], a');
+          for (var i = 0; i < clickables.length; i++) {
+            var txt = (clickables[i].innerText || clickables[i].getAttribute('aria-label') || '').trim().toLowerCase();
+            if (!txt || txt.length > 28) continue;
+            for (var k = 0; k < targets.length; k++) {
+              if (txt === targets[k] || txt.indexOf(targets[k]) === 0) {
+                var selected = clickables[i].getAttribute('aria-selected') === 'true' ||
+                               clickables[i].getAttribute('data-state') === 'active';
+                if (!selected) {
+                  clickables[i].click();
+                  await new Promise(r => setTimeout(r, 250));
+                }
+                return;
+              }
+            }
+          }
+        } catch (e) {}
+      }
+
       async function selectModalityAndModel(modality, targetModelId, isMaxRouter) {
         try {
-          // 1. Click modality tab if available (Text / Code / Image / Web)
           var modKeywords = {
             'IMAGE': ['image'],
-            'CODE': ['code'],
+            'CODE': ['code', 'webdev'],
             'WEB_SEARCH': ['search', 'web'],
-            'TEXT': ['text'],
+            'TEXT': ['text', 'chat'],
             'AUTO': []
           };
           var targets = modKeywords[modality] || [];
           if (targets.length > 0) {
-            var tabButtons = document.querySelectorAll('button[role="tab"], button[aria-label]');
+            var tabButtons = document.querySelectorAll('button[role="tab"], button[aria-label], button');
             for (var i = 0; i < tabButtons.length; i++) {
-              var label = ((tabButtons[i].innerText || '') + ' ' + (tabButtons[i].getAttribute('aria-label') || '')).toLowerCase();
+              var label = ((tabButtons[i].innerText || '') + ' ' + (tabButtons[i].getAttribute('aria-label') || '')).trim().toLowerCase();
+              if (label.length > 24) continue;
               for (var k = 0; k < targets.length; k++) {
-                if (label.indexOf(targets[k]) !== -1) {
+                if (label === targets[k] || label.indexOf(targets[k]) === 0) {
                   tabButtons[i].click();
-                  await new Promise(r => setTimeout(r, 180));
+                  await new Promise(r => setTimeout(r, 200));
                   break;
                 }
               }
             }
           }
 
-          // 2. Open model selector dropdown if current pill does not match desired model
-          var desiredName = isMaxRouter ? 'max' : targetModelId.toLowerCase();
+          if (isMaxRouter) return;
+
+          var desiredName = targetModelId.toLowerCase();
           var modelTrigger = document.querySelector('button[aria-haspopup="listbox"], button[aria-haspopup="dialog"], button[data-testid*="model"]');
           if (modelTrigger) {
             var currentLabel = (modelTrigger.innerText || '').toLowerCase();
@@ -201,19 +266,15 @@ class ArenaWebViewBridge(
               await new Promise(r => setTimeout(r, 320));
 
               var searchInput = document.querySelector('input[placeholder*="Search" i], input[type="search"]');
-              if (searchInput && !isMaxRouter) {
+              if (searchInput) {
                 setReactTextareaValue(searchInput, targetModelId);
                 await new Promise(r => setTimeout(r, 250));
               }
 
-              var options = document.querySelectorAll('[role="option"], [data-model-id], button');
+              var options = document.querySelectorAll('[role="option"], [data-model-id], [role="dialog"] button, [role="listbox"] button');
               for (var m = 0; m < options.length; m++) {
                 var optText = (options[m].innerText || '').trim().toLowerCase();
-                if (isMaxRouter && (optText === 'max' || optText.indexOf('max\nrouter') === 0 || optText.indexOf('max router') === 0)) {
-                  options[m].click();
-                  await new Promise(r => setTimeout(r, 220));
-                  break;
-                } else if (!isMaxRouter && optText.indexOf(desiredName) !== -1) {
+                if (optText.indexOf(desiredName) !== -1) {
                   options[m].click();
                   await new Promise(r => setTimeout(r, 220));
                   break;
@@ -265,7 +326,7 @@ class ArenaWebViewBridge(
             return 'GATE:' + gate;
           }
 
-          var textarea = document.querySelector('textarea, [contenteditable="true"]');
+          var textarea = document.querySelector('textarea:not([disabled]), [contenteditable="true"]');
           if (!textarea) {
             return 'NO_INPUT';
           }
@@ -274,23 +335,45 @@ class ArenaWebViewBridge(
           try { models = JSON.parse(selectedModelsJson || '[]'); } catch (e) {}
           var primaryId = models.length > 0 ? models[0] : 'max';
 
+          await selectChatMode(chatMode);
           await selectModalityAndModel(modality, primaryId, isMaxRouter);
           await attachBase64ImageIfNeeded(attachmentBase64);
 
-          window.__beeAiState.baselineAssistantCount = countAssistantBlocks();
-          window.__beeAiState.lastEmittedText = '';
-          window.__beeAiState.lastEmittedMedia = '';
+          // Re-query textarea after mode/model switch in case React re-mounted it
+          textarea = document.querySelector('textarea:not([disabled]), [contenteditable="true"]');
+          if (!textarea) return 'NO_INPUT';
+
+          window.__beeAiState.baselineBlocks = snapshotBaseline();
+          window.__beeAiState.lastPrompt = prompt.trim();
+          window.__beeAiState.lastEmittedTextA = '';
+          window.__beeAiState.lastEmittedTextB = '';
+          window.__beeAiState.lastEmittedMediaA = '';
+          window.__beeAiState.lastEmittedMediaB = '';
           window.__beeAiState.stableTicks = 0;
           window.__beeAiState.activeTurn = true;
+          window.__beeAiState.isDual = (chatMode === 'BATTLE' || chatMode === 'SIDE_BY_SIDE');
 
           setReactTextareaValue(textarea, prompt);
-          await new Promise(r => setTimeout(r, 180));
+          await new Promise(r => setTimeout(r, 220));
 
           var submitBtn = document.querySelector('button[type="submit"], button[aria-label*="Send" i], button[data-testid*="send"]');
           if (submitBtn && !submitBtn.disabled) {
             submitBtn.click();
           } else {
-            textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+            // Find any enabled button inside the prompt form/container
+            var form = textarea.closest('form') || textarea.parentElement;
+            var btns = form ? form.querySelectorAll('button') : [];
+            var clicked = false;
+            for (var b = btns.length - 1; b >= 0; b--) {
+              if (!btns[b].disabled && btns[b].type !== 'button') {
+                btns[b].click();
+                clicked = true;
+                break;
+              }
+            }
+            if (!clicked) {
+              textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+            }
           }
           return 'SENT';
         },
@@ -303,30 +386,60 @@ class ArenaWebViewBridge(
             return JSON.stringify({ idle: true });
           }
 
-          var currentCount = countAssistantBlocks();
-          if (currentCount <= window.__beeAiState.baselineAssistantCount) {
+          var candidates = getAssistantCandidates();
+          var base = window.__beeAiState.baselineBlocks;
+          var newBlocks = [];
+
+          for (var i = 0; i < candidates.length; i++) {
+            var txt = getCleanBlockText(candidates[i]);
+            var media = getBlockMedia(candidates[i]);
+            if (!txt && !media) continue;
+            if (txt === window.__beeAiState.lastPrompt) continue;
+            if (i < base.length && base[i] === txt && !media) continue;
+            newBlocks.push({ text: txt, mediaUrl: media });
+          }
+
+          if (newBlocks.length === 0) {
             return JSON.stringify({ waiting: true });
           }
 
-          var payload = extractLatestAssistantPayload();
-          var changed = (payload.text !== window.__beeAiState.lastEmittedText) || (payload.mediaUrl !== window.__beeAiState.lastEmittedMedia);
+          var blockA = window.__beeAiState.isDual && newBlocks.length >= 2
+            ? newBlocks[newBlocks.length - 2]
+            : newBlocks[newBlocks.length - 1];
+          var blockB = window.__beeAiState.isDual && newBlocks.length >= 2
+            ? newBlocks[newBlocks.length - 1]
+            : { text: '', mediaUrl: '' };
+
+          var changed =
+            blockA.text !== window.__beeAiState.lastEmittedTextA ||
+            blockA.mediaUrl !== window.__beeAiState.lastEmittedMediaA ||
+            blockB.text !== window.__beeAiState.lastEmittedTextB ||
+            blockB.mediaUrl !== window.__beeAiState.lastEmittedMediaB;
 
           if (changed) {
-            window.__beeAiState.lastEmittedText = payload.text;
-            window.__beeAiState.lastEmittedMedia = payload.mediaUrl;
+            window.__beeAiState.lastEmittedTextA = blockA.text;
+            window.__beeAiState.lastEmittedMediaA = blockA.mediaUrl;
+            window.__beeAiState.lastEmittedTextB = blockB.text;
+            window.__beeAiState.lastEmittedMediaB = blockB.mediaUrl;
             window.__beeAiState.stableTicks = 0;
-          } else if (payload.text.length > 0 || payload.mediaUrl.length > 0) {
+          } else if (blockA.text.length > 0 || blockA.mediaUrl.length > 0) {
             window.__beeAiState.stableTicks += 1;
           }
 
-          var isDone = !payload.isGenerating && window.__beeAiState.stableTicks >= 4 && (payload.text.length > 0 || payload.mediaUrl.length > 0);
+          var stopBtn = document.querySelector('button[aria-label*="Stop" i], button[data-testid*="stop"]');
+          var isGenerating = !!stopBtn;
+          var isDone = !isGenerating && window.__beeAiState.stableTicks >= 4 && (blockA.text.length > 0 || blockA.mediaUrl.length > 0);
+
           if (isDone) {
             window.__beeAiState.activeTurn = false;
           }
 
           return JSON.stringify({
-            text: payload.text,
-            mediaUrl: payload.mediaUrl,
+            textA: blockA.text,
+            mediaUrlA: blockA.mediaUrl,
+            textB: blockB.text,
+            mediaUrlB: blockB.mediaUrl,
+            isDual: window.__beeAiState.isDual,
             isDone: isDone
           });
         },
@@ -411,7 +524,6 @@ class ArenaWebViewBridge(
                   isUserGesture: Boolean,
                   resultMsg: Message?,
                 ): Boolean {
-                  // Handle Google OAuth / login popup in the same WebView so session cookies persist
                   val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
                   transport.webView = this@apply
                   resultMsg.sendToTarget()
@@ -452,10 +564,6 @@ class ArenaWebViewBridge(
     }
   }
 
-  /**
-   * Returns the single shared WebView instance so when Cloudflare Turnstile or Login pops up,
-   * the user solves the exact live challenge in-place and background generation resumes seamlessly.
-   */
   fun getSharedWebView(): WebView? {
     if (sharedWebView == null) {
       initializeHiddenBridge()
@@ -475,7 +583,6 @@ class ArenaWebViewBridge(
     if (!isOpen) {
       detachSharedWebViewFromParent()
       CookieManager.getInstance().flush()
-      // Resume any queued prompt right after the user closes/solves verification
       val queued = pendingRequest
       if (queued != null) {
         pendingRequest = null
@@ -553,17 +660,11 @@ class ArenaWebViewBridge(
     executePromptInWebView(request)
   }
 
-  private fun executePromptInWebView(request: QueuedPromptRequest) {
+  private fun executePromptInWebView(request: QueuedPromptRequest, retryCount: Int = 0) {
     mainHandler.post {
       val wv = getSharedWebView()
       if (wv == null) {
-        onChunkCallback?.invoke(
-          StreamUpdate(
-            target = "A",
-            text = "WebView engine could not initialize. Please tap Arena Live at the top to verify.",
-            isDone = true,
-          )
-        )
+        emitFallbackError(request.chatMode, "WebView engine could not initialize. Tap Arena Live to verify.")
         return@post
       }
 
@@ -584,9 +685,9 @@ class ArenaWebViewBridge(
 
       val js =
         """
-        (async function() {
+        (function() {
           if (!window.BeeAiBridge) return 'NOT_READY';
-          return await window.BeeAiBridge.sendPrompt(
+          window.BeeAiBridge.sendPrompt(
             ${JSONObject.quote(request.chatMode.name)},
             ${JSONObject.quote(resolvedModality.name)},
             ${JSONObject.quote(request.prompt)},
@@ -594,34 +695,42 @@ class ArenaWebViewBridge(
             $isMaxRouter,
             ${JSONObject.quote(request.attachmentBase64)}
           );
+          return 'DISPATCHED';
         })();
         """
           .trimIndent()
 
-      // Give async JS promise a brief moment and also start polling stream
-      wv.evaluateJavascript(js) { _ ->
-        startResponsePolling(request)
+      wv.evaluateJavascript(js) { rawResult ->
+        val status = decodeJsString(rawResult)
+        if ((status == "NOT_READY" || status.isEmpty()) && retryCount < 6) {
+          mainHandler.postDelayed({ executePromptInWebView(request, retryCount + 1) }, 800L)
+        } else {
+          startResponsePolling(request)
+        }
       }
     }
   }
 
   private fun startResponsePolling(request: QueuedPromptRequest) {
     pollingJob?.cancel()
+    val isDualMode = request.chatMode == ChatMode.BATTLE || request.chatMode == ChatMode.SIDE_BY_SIDE
+
     pollingJob =
       scope.launch {
         var elapsedMs = 0L
         val maxTimeoutMs = 120_000L
         var sentPromptConfirmed = false
+        var statusShown = false
 
         while (isActive && elapsedMs < maxTimeoutMs) {
-          delay(450L)
-          elapsedMs += 450L
+          delay(500L)
+          elapsedMs += 500L
 
           mainHandler.post {
             val wv = sharedWebView ?: return@post
             wv.evaluateJavascript("window.BeeAiBridge ? window.BeeAiBridge.pollStream() : '';") { raw ->
-              val clean = raw?.trim()?.removeSurrounding("\"")?.replace("\\\"", "\"")?.replace("\\\\", "\\") ?: ""
-              if (clean.isBlank() || clean == "null") return@evaluateJavascript
+              val clean = decodeJsString(raw)
+              if (clean.isBlank()) return@evaluateJavascript
 
               runCatching {
                 val obj = JSONObject(clean)
@@ -633,41 +742,74 @@ class ArenaWebViewBridge(
                   return@runCatching
                 }
 
-                if (obj.optBoolean("waiting", false)) {
-                  sentPromptConfirmed = true
-                  if (elapsedMs == 900L) {
-                    onChunkCallback?.invoke(
-                      StreamUpdate(
-                        target = "A",
-                        text = "⏳ Arena.ai Max router is generating your response...",
-                        isDone = false,
-                      )
+                if (obj.optBoolean("idle", false)) {
+                  if (!sentPromptConfirmed && elapsedMs > 6000L) {
+                    emitFallbackError(
+                      request.chatMode,
+                      "Arena.ai input box was not ready. Tap Arena Live at the top to refresh session and try again.",
                     )
+                    pollingJob?.cancel()
                   }
                   return@runCatching
                 }
 
-                val text = obj.optString("text")
-                val mediaUrl = obj.optString("mediaUrl")
+                if (obj.optBoolean("waiting", false)) {
+                  sentPromptConfirmed = true
+                  if (!statusShown && elapsedMs >= 1000L) {
+                    statusShown = true
+                    onChunkCallback?.invoke(
+                      StreamUpdate(
+                        target = "A",
+                        text = "⏳ Arena.ai is generating your response...",
+                        isDone = false,
+                      )
+                    )
+                    if (isDualMode) {
+                      onChunkCallback?.invoke(
+                        StreamUpdate(
+                          target = "B",
+                          text = "⏳ Arena.ai Model B is generating...",
+                          isDone = false,
+                        )
+                      )
+                    }
+                  }
+                  return@runCatching
+                }
+
+                val textA = obj.optString("textA")
+                val mediaUrlA = obj.optString("mediaUrlA")
+                val textB = obj.optString("textB")
+                val mediaUrlB = obj.optString("mediaUrlB")
                 val isDone = obj.optBoolean("isDone", false)
 
-                if (text.isNotEmpty() || mediaUrl.isNotEmpty()) {
+                if (textA.isNotEmpty() || mediaUrlA.isNotEmpty() || textB.isNotEmpty() || mediaUrlB.isNotEmpty()) {
                   sentPromptConfirmed = true
                   onChunkCallback?.invoke(
                     StreamUpdate(
                       target = "A",
-                      text = text.ifEmpty { if (mediaUrl.isNotEmpty()) "Generated image via Arena.ai" else "" },
-                      mediaUrl = mediaUrl,
-                      mediaType = if (mediaUrl.isNotEmpty()) "image" else "",
+                      text = textA.ifEmpty { if (mediaUrlA.isNotEmpty()) "Generated image via Arena.ai" else "" },
+                      mediaUrl = mediaUrlA,
+                      mediaType = if (mediaUrlA.isNotEmpty()) "image" else "",
                       isDone = isDone,
                     )
                   )
+                  if (isDualMode) {
+                    onChunkCallback?.invoke(
+                      StreamUpdate(
+                        target = "B",
+                        text = textB.ifEmpty { if (mediaUrlB.isNotEmpty()) "Generated image via Arena.ai" else if (isDone) textA else "" },
+                        mediaUrl = mediaUrlB,
+                        mediaType = if (mediaUrlB.isNotEmpty()) "image" else "",
+                        isDone = isDone,
+                      )
+                    )
+                  }
                   if (isDone) {
                     CookieManager.getInstance().flush()
                     pollingJob?.cancel()
                   }
-                } else if (!sentPromptConfirmed && elapsedMs > 5000L) {
-                  // Page might still be loading or blocked by Cloudflare without iframe text
+                } else if (!sentPromptConfirmed && elapsedMs > 12_000L) {
                   pendingRequest = request
                   triggerChallengePopup("verify")
                   pollingJob?.cancel()
@@ -677,6 +819,21 @@ class ArenaWebViewBridge(
           }
         }
       }
+  }
+
+  private fun emitFallbackError(chatMode: ChatMode, message: String) {
+    onChunkCallback?.invoke(StreamUpdate(target = "A", text = message, isDone = true))
+    if (chatMode == ChatMode.BATTLE || chatMode == ChatMode.SIDE_BY_SIDE) {
+      onChunkCallback?.invoke(StreamUpdate(target = "B", text = message, isDone = true))
+    }
+  }
+
+  private fun decodeJsString(raw: String?): String {
+    if (raw.isNullOrBlank() || raw == "null") return ""
+    return runCatching {
+      val parsed = JSONTokener(raw).nextValue()
+      if (parsed is String) parsed else raw.trim().removeSurrounding("\"")
+    }.getOrDefault(raw.trim().removeSurrounding("\""))
   }
 
   private fun startGateWatchdog() {
@@ -694,11 +851,10 @@ class ArenaWebViewBridge(
     val wv = sharedWebView ?: return
     wv.evaluateJavascript(bridgeBootstrapScript, null)
     wv.evaluateJavascript("window.BeeAiBridge ? window.BeeAiBridge.checkGate() : '';") { raw ->
-      val gate = raw?.trim()?.removeSurrounding("\"").orEmpty()
-      if (gate.isNotEmpty() && gate != "null") {
+      val gate = decodeJsString(raw)
+      if (gate.isNotEmpty()) {
         triggerChallengePopup(gate)
       } else if (isChallengePopupVisible && _challengeReason.value != null) {
-        // Challenge/login was just solved by the user! Auto-hide popup and resume queued prompt.
         _challengeReason.value = null
         CookieManager.getInstance().flush()
         onAutoCloseLoginCallback?.invoke()
