@@ -230,7 +230,7 @@ fun ModelSearchBottomSheet(
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         Text(
-          text = "Search models",
+          text = "Select model",
           style = MaterialTheme.typography.titleLarge,
           color = colors.textPrimary,
         )
@@ -260,44 +260,33 @@ fun ModelSearchBottomSheet(
             modifier = Modifier.size(18.dp),
           )
           Text(
-            text = "Tip: Type \"@\" to add up to 2 models and compare them side by side.",
+            text = "Tip: Choose one model. Your next prompt will go to it.",
             style = MaterialTheme.typography.labelMedium,
             color = colors.textPrimary,
           )
         }
       }
 
+      // শুধু Direct Chat মোড দেখানো হচ্ছে। Side-by-Side ও Arena Battle বর্তমানে সমর্থিত নয়।
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        ChatMode.entries.forEach { mode ->
-          val active = mode == selectedChatMode
-          Surface(
-            onClick = { onChatModeChange(mode) },
-            shape = RoundedCornerShape(14.dp),
-            color = if (active) colors.primaryAccent else colors.glassSurface,
-            border =
-              BorderStroke(
-                1.dp,
-                if (active) colors.primaryAccent else colors.glassBorder,
-              ),
-            modifier = Modifier.weight(1f).testTag("mode_${mode.name.lowercase()}"),
-          ) {
-            Text(
-              text =
-                when (mode) {
-                  ChatMode.DIRECT -> "Direct Chat"
-                  ChatMode.BATTLE -> "Arena Battle"
-                  ChatMode.SIDE_BY_SIDE -> "Side-by-Side"
-                },
-              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-              color = if (active) Color.White else colors.textPrimary,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-            )
-          }
+        Surface(
+          onClick = { onChatModeChange(ChatMode.DIRECT) },
+          shape = RoundedCornerShape(14.dp),
+          color = colors.primaryAccent,
+          border = BorderStroke(1.dp, colors.primaryAccent),
+          modifier = Modifier.weight(1f).testTag("mode_direct"),
+        ) {
+          Text(
+            text = "Direct Chat",
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+          )
         }
       }
 
@@ -368,22 +357,14 @@ fun ModelSearchBottomSheet(
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         items(filteredModels, key = { it.id }) { model ->
-          val isPrimary = model.id == primaryModelId
-          val isSecondary =
-            selectedChatMode == ChatMode.SIDE_BY_SIDE && model.id == secondaryModelId
-          val isSelected = isPrimary || isSecondary
+          val isSelected = model.id == primaryModelId
           val isRouter = model.id == ArenaCatalog.MAX_ROUTER_ID
 
           Surface(
             onClick = {
-              val assignSecondary =
-                selectedChatMode == ChatMode.SIDE_BY_SIDE &&
-                  !isPrimary &&
-                  primaryModelId.isNotEmpty()
-              onModelSelect(model, assignSecondary)
-              if (selectedChatMode != ChatMode.SIDE_BY_SIDE) {
-                onDismiss()
-              }
+              // সিঙ্গেল মোড: সবসময় প্রাইমারি মডেল বদলায়, সেকেন্ডারি লাগে না।
+              onModelSelect(model, false)
+              onDismiss()
             },
             shape = RoundedCornerShape(16.dp),
             color =
@@ -491,20 +472,12 @@ fun ModelSearchBottomSheet(
                     modifier = Modifier.size(22.dp),
                   ) {
                     Box(contentAlignment = Alignment.Center) {
-                      if (selectedChatMode == ChatMode.SIDE_BY_SIDE) {
-                        Text(
-                          text = if (isPrimary) "A" else "B",
-                          style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                          color = Color.White,
-                        )
-                      } else {
-                        Icon(
-                          imageVector = Icons.Rounded.Check,
-                          contentDescription = "Active model",
-                          tint = Color.White,
-                          modifier = Modifier.size(14.dp),
-                        )
-                      }
+                      Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Active model",
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp),
+                      )
                     }
                   }
                 }
