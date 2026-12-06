@@ -84,8 +84,8 @@ class ArenaWebViewBridge(
   private val bridgeBootstrapScript =
     """
     (function() {
-      if (window.__beeAiEngineVersion === 14) return;
-      window.__beeAiEngineVersion = 14;
+      if (window.__beeAiEngineVersion === 15) return;
+      window.__beeAiEngineVersion = 15;
 
       window.__beeAiState = {
         baselineResponses: [],
@@ -339,16 +339,19 @@ class ArenaWebViewBridge(
 
       async function closeStrayChatOrAgentMenu() {
         try {
-          var openMenus = document.querySelectorAll('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]');
+          var openMenus = document.querySelectorAll('[role="menu"], [role="listbox"], [role="dialog"], [data-radix-popper-content-wrapper]');
           for (var i = 0; i < openMenus.length; i++) {
+            var r = openMenus[i].getBoundingClientRect();
+            if (r.width === 0 || r.height === 0) continue;
             var txt = (openMenus[i].innerText || '').toLowerCase();
-            if (txt.indexOf('compare and test the latest models') !== -1 || txt.indexOf('let agents get work done for you') !== -1) {
+            if (
+              txt.indexOf('compare and test the latest models') !== -1 ||
+              txt.indexOf('let agents get work done for you') !== -1 ||
+              txt.indexOf('search models') !== -1 ||
+              openMenus[i].querySelector('input[placeholder*="Search" i], input[placeholder*="model" i]')
+            ) {
               document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
-              await sleep(120);
-              var h1 = document.querySelector('h1');
-              if (h1) realClick(h1);
-              await sleep(150);
-              return;
+              await sleep(140);
             }
           }
         } catch (e) {}
@@ -421,13 +424,14 @@ class ArenaWebViewBridge(
         for (var c = 0; c < containers.length; c++) {
           var rect = containers[c].getBoundingClientRect();
           if (rect.width === 0 || rect.height === 0) continue;
-          var children = containers[c].querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"], button, li, div[tabindex], div');
+          var children = containers[c].querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"], button, li, [cmdk-item]');
           for (var i = 0; i < children.length; i++) {
             var el = children[i];
             var elRect = el.getBoundingClientRect();
             if (elRect.width === 0 || elRect.height === 0) continue;
+            if (el.tagName === 'INPUT') continue;
             var label = (el.innerText || '').trim();
-            if (!label || label.length > 120) continue;
+            if (!label || label.length > 140) continue;
             items.push(el);
           }
         }
@@ -440,7 +444,11 @@ class ArenaWebViewBridge(
         });
       }
 
-      async function selectModalityAndModel(modality, targetModelId, isMaxRouter) {
+      function normalizeModelKey(str) {
+        return (str || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+      }
+
+      async function selectModalityAndModel(modality, targetModelId, targetModelName, isMaxRouter) {
         try {
           await closeStrayChatOrAgentMenu();
 
@@ -479,7 +487,7 @@ class ArenaWebViewBridge(
               var alreadyMatches = cfg.already.indexOf(currentMod) !== -1;
               if (!alreadyMatches) {
                 realClick(modTrigger);
-                await sleep(320);
+                await sleep(340);
 
                 var menuItems = findVisibleDropdownItems();
                 var picked = false;
@@ -490,7 +498,7 @@ class ArenaWebViewBridge(
                     if (mTxt === cfg.keywords[mk] || mTxt.indexOf(cfg.keywords[mk]) !== -1) {
                       realClick(menuItems[mi]);
                       picked = true;
-                      await sleep(360);
+                      await sleep(380);
                       break;
                     }
                   }
@@ -505,36 +513,46 @@ class ArenaWebViewBridge(
 
           if (!targetModelId || targetModelId === 'max' || isMaxRouter) return;
 
-          var desiredName = targetModelId.toLowerCase();
+          var rawQuery = (targetModelName && targetModelName.trim()) ? targetModelName.trim() : targetModelId.trim();
+          var normTarget = normalizeModelKey(rawQuery);
+          var normId = normalizeModelKey(targetModelId);
+
           var modelTrigger = findModelPillInComposer();
           if (modelTrigger) {
-            var currentLabel = (modelTrigger.innerText || '').toLowerCase();
-            if (currentLabel.indexOf(desiredName) === -1) {
+            var currentNorm = normalizeModelKey(modelTrigger.innerText || '');
+            var alreadySelected = (normTarget && currentNorm.indexOf(normTarget) !== -1) || (normId && currentNorm.indexOf(normId) !== -1);
+            if (!alreadySelected) {
               realClick(modelTrigger);
-              await sleep(360);
+              await sleep(380);
 
               var searchInput = document.querySelector('input[placeholder*="Search" i], input[placeholder*="model" i], input[type="search"], [role="dialog"] input, [role="listbox"] input');
               if (searchInput) {
-                setReactTextareaValue(searchInput, targetModelId);
-                await sleep(300);
+                setReactTextareaValue(searchInput, rawQuery);
+                await sleep(340);
               }
 
               var options = findVisibleDropdownItems();
               var bestMatch = null;
               for (var m = 0; m < options.length; m++) {
-                var optText = (options[m].innerText || '').trim().toLowerCase();
-                if (!optText) continue;
-                if (optText === desiredName) {
-                  bestMatch = options[m];
+                var optEl = options[m];
+                var optRaw = (optEl.innerText || '').trim();
+                if (!optRaw) continue;
+                var optNorm = normalizeModelKey(optRaw);
+                if (!optNorm) continue;
+                if (optNorm === normTarget || optNorm === normId) {
+                  bestMatch = optEl;
                   break;
                 }
-                if (!bestMatch && optText.indexOf(desiredName) !== -1) {
-                  bestMatch = options[m];
+                if (!bestMatch && ((normTarget && optNorm.indexOf(normTarget) !== -1) || (normId && optNorm.indexOf(normId) !== -1))) {
+                  bestMatch = optEl;
                 }
               }
+
               if (bestMatch) {
-                realClick(bestMatch);
-                await sleep(280);
+                var clickable = bestMatch.closest('[role="option"], [role="menuitem"], button, li') || bestMatch;
+                realClick(clickable);
+                await sleep(320);
+                await closeStrayChatOrAgentMenu();
               } else {
                 await closeStrayChatOrAgentMenu();
               }
@@ -708,10 +726,10 @@ class ArenaWebViewBridge(
         checkGate: function() {
           return isChallengeOrAuthGate();
         },
-        syncSelection: function(modality, modelId, isMaxRouter) {
+        syncSelection: function(modality, modelId, modelName, isMaxRouter) {
           window.__beeAiState.syncQueue = window.__beeAiState.syncQueue.then(async function() {
             if (isChallengeOrAuthGate()) return;
-            await selectModalityAndModel(modality, modelId, isMaxRouter);
+            await selectModalityAndModel(modality, modelId, modelName, isMaxRouter);
           }).catch(function() {});
         },
         newChat: function() {
@@ -741,9 +759,11 @@ class ArenaWebViewBridge(
 
           var models = [];
           try { models = JSON.parse(selectedModelsJson || '[]'); } catch (e) {}
-          var primaryId = models.length > 0 ? models[0] : 'max';
+          var primaryEntry = models.length > 0 ? models[0] : { id: 'max', name: 'Max' };
+          var primaryId = typeof primaryEntry === 'string' ? primaryEntry : (primaryEntry.id || 'max');
+          var primaryName = typeof primaryEntry === 'string' ? primaryEntry : (primaryEntry.name || primaryId);
 
-          await selectModalityAndModel(modality, primaryId, isMaxRouter);
+          await selectModalityAndModel(modality, primaryId, primaryName, isMaxRouter);
           await attachBase64ImageIfNeeded(attachmentBase64);
 
           textarea = document.querySelector('textarea:not([disabled]), [contenteditable="true"]');
@@ -958,6 +978,7 @@ class ArenaWebViewBridge(
           window.BeeAiBridge.syncSelection(
             ${JSONObject.quote(modality.name)},
             ${JSONObject.quote(model.id)},
+            ${JSONObject.quote(model.name)},
             $isMax
           );
         }
@@ -1108,7 +1129,17 @@ class ArenaWebViewBridge(
         } else {
           primarySelected
         }
-      val modelsJson = JSONArray().apply { put(routedModel.id) }.toString()
+      val modelsJson =
+        JSONArray()
+          .apply {
+            put(
+              JSONObject().apply {
+                put("id", routedModel.id)
+                put("name", routedModel.name)
+              }
+            )
+          }
+          .toString()
 
       val js =
         """
