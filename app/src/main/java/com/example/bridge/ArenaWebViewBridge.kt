@@ -84,8 +84,8 @@ class ArenaWebViewBridge(
   private val bridgeBootstrapScript =
     """
     (function() {
-      if (window.__beeAiEngineVersion === 16) return;
-      window.__beeAiEngineVersion = 16;
+      if (window.__beeAiEngineVersion === 17) return;
+      window.__beeAiEngineVersion = 17;
 
       window.__beeAiState = {
         baselineResponses: [],
@@ -394,6 +394,21 @@ class ArenaWebViewBridge(
         return null;
       }
 
+      function findChatModePillInComposer() {
+        var btns = Array.from(document.querySelectorAll('button')).filter(isInsideBottomComposer);
+        for (var i = 0; i < btns.length; i++) {
+          var txt = (btns[i].innerText || '').trim().toLowerCase();
+          if (
+            txt === 'chat' || txt.indexOf('chat') === 0 ||
+            txt === 'direct' || txt.indexOf('battle') !== -1 ||
+            txt.indexOf('side') !== -1
+          ) {
+            return btns[i];
+          }
+        }
+        return null;
+      }
+
       function findModelPillInComposer() {
         var btns = Array.from(document.querySelectorAll('button')).filter(isInsideBottomComposer);
         btns.sort(function(a, b) {
@@ -508,6 +523,41 @@ class ArenaWebViewBridge(
       async function closeModelPicker() {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
         await sleep(250);
+      }
+
+      // Arena-র মোড (Chat / Battle / Side-by-Side) কে সবসময় Chat-এ রাখে।
+      // Chat না হলে মোড পিল খুলে Chat বেছে নেয়।
+      async function ensureDirectChatMode() {
+        try {
+          await closeStrayChatOrAgentMenu();
+          var pill = findChatModePillInComposer();
+          if (!pill) return false;
+          var current = (pill.innerText || '').trim().toLowerCase();
+          if (current === 'chat' || current === 'direct') return true;
+
+          realClick(pill);
+          await sleep(400);
+
+          var options = findVisibleDropdownItems();
+          var target = null;
+          for (var i = 0; i < options.length; i++) {
+            var t = (options[i].innerText || '').trim().toLowerCase();
+            var isChatOpt = (t === 'chat' || t === 'direct' || t.indexOf('direct') === 0 || t.indexOf('chat') === 0);
+            var isOtherMode = (t.indexOf('battle') !== -1 || t.indexOf('side') !== -1);
+            if (isChatOpt && !isOtherMode) {
+              target = options[i];
+              break;
+            }
+          }
+          if (target) {
+            realClick(rowOf(target));
+            await sleep(350);
+          }
+          await closeStrayChatOrAgentMenu();
+          return !!target;
+        } catch (e) {
+          return false;
+        }
       }
 
       // Makes the target model the only selected one in Arena's multi-select picker.
@@ -706,7 +756,8 @@ class ArenaWebViewBridge(
               (rect.top < 140 && rect.left > window.innerWidth * 0.75 && el.querySelector('svg'))
             ) {
               realClick(el);
-              await sleep(300);
+              await sleep(500);
+              await ensureDirectChatMode();
               return 'NEW_CHAT_CLICKED';
             }
           }
@@ -716,6 +767,7 @@ class ArenaWebViewBridge(
             window.dispatchEvent(new PopStateEvent('popstate'));
             await sleep(250);
           }
+          await ensureDirectChatMode();
           return 'NEW_CHAT_RESET';
         } catch (e) {
           return 'NEW_CHAT_ERR';
@@ -811,6 +863,7 @@ class ArenaWebViewBridge(
           window.__beeAiState.syncQueue = window.__beeAiState.syncQueue.then(async function() {
             if (isChallengeOrAuthGate()) return;
             await selectModalityAndModel(modality, modelId, modelName, isMaxRouter);
+            await ensureDirectChatMode();
           }).catch(function() {});
         },
         newChat: function() {
@@ -846,6 +899,7 @@ class ArenaWebViewBridge(
             return 'MODEL_NOT_FOUND';
           }
 
+          await ensureDirectChatMode();
           await attachBase64ImageIfNeeded(attachmentBase64);
 
           var textarea = document.querySelector('textarea:not([disabled]), [contenteditable="true"]');
@@ -909,6 +963,12 @@ class ArenaWebViewBridge(
             if (baseSet[sig]) continue;
             if (!allCards[i].text && !allCards[i].mediaUrl) continue;
             freshCards.push(allCards[i]);
+          }
+
+          // সিঙ্গেল প্রম্পট: যদি A ও B দুটো কার্ড আসে, শুধু A-এর উত্তর নেওয়া হয়।
+          var hasA = freshCards.some(function(c) { return c.side === 'A'; });
+          if (hasA) {
+            freshCards = freshCards.filter(function(c) { return c.side === 'A'; });
           }
 
           if (freshCards.length === 0) {
