@@ -1,20 +1,16 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -71,6 +67,8 @@ fun AttachmentOptionsBottomSheet(
   onCameraClick: () -> Unit,
   onPhotosClick: () -> Unit,
   onFilesClick: () -> Unit,
+  onMultiplePhotosClick: (() -> Unit)? = null,
+  onMultipleFilesClick: (() -> Unit)? = null,
 ) {
   val colors = LocalBeeAiColors.current
   ModalBottomSheet(
@@ -106,14 +104,14 @@ fun AttachmentOptionsBottomSheet(
           title = "Photos",
           subtitle = "Gallery & Cloud",
           icon = Icons.Rounded.PhotoLibrary,
-          onClick = onPhotosClick,
+          onClick = onMultiplePhotosClick ?: onPhotosClick,
           modifier = Modifier.weight(1f).testTag("sheet_option_photos"),
         )
         AttachmentOptionTile(
           title = "Files",
           subtitle = "Docs & PDFs",
           icon = Icons.Rounded.FolderOpen,
-          onClick = onFilesClick,
+          onClick = onMultipleFilesClick ?: onFilesClick,
           modifier = Modifier.weight(1f).testTag("sheet_option_files"),
         )
       }
@@ -190,14 +188,21 @@ fun ModelSearchBottomSheet(
   val colors = LocalBeeAiColors.current
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-  val tabModels = ArenaCatalog.modelsForTab(activeFilterTab, models)
   val q = searchQuery.trim().lowercase()
+  val candidateModels =
+    if (q.isEmpty()) {
+      ArenaCatalog.modelsForTab(activeFilterTab, models)
+    } else {
+      models.distinctBy { it.id }
+    }
+
   val filteredModels =
     if (q.isEmpty()) {
-      tabModels
+      candidateModels
     } else {
-      tabModels.filter { model ->
+      candidateModels.filter { model ->
         model.name.lowercase().contains(q) ||
+          model.id.lowercase().contains(q) ||
           model.provider.lowercase().contains(q) ||
           model.badge.lowercase().contains(q) ||
           model.capabilities.any { it.label.lowercase().contains(q) }
@@ -237,7 +242,6 @@ fun ModelSearchBottomSheet(
         }
       }
 
-      // Tip Banner
       Surface(
         shape = RoundedCornerShape(14.dp),
         color = colors.primaryAccent.copy(alpha = 0.11f),
@@ -262,7 +266,6 @@ fun ModelSearchBottomSheet(
         }
       }
 
-      // Mode Switcher: Direct Chat, Arena Battle, Side-by-Side
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -314,7 +317,6 @@ fun ModelSearchBottomSheet(
         modifier = Modifier.fillMaxWidth().testTag("model_search_input"),
       )
 
-      // 4 Modality Filter Tabs: T Text, </> Code, Image, Web
       Row(
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -436,7 +438,6 @@ fun ModelSearchBottomSheet(
                 }
               }
 
-              // Subtle capability icons on the right
               Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
