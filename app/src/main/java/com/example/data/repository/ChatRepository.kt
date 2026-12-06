@@ -73,11 +73,16 @@ class ChatRepository(private val dao: BeeAiDao) {
     )
   }
 
+  /**
+   * mediaUrl ও mediaType ইচ্ছাকৃতভাবে ডিফল্ট ছাড়া রাখা হয়েছে।
+   * কোনো আপডেটে এগুলো খালি পাঠালে ডেটাবেসে তৈরি ইমেজ মুছে যেতে পারে,
+   * তাই প্রতিটি কলার বর্তমান মিডিয়া স্পষ্টভাবে পাঠাবে।
+   */
   suspend fun updateStreamingMessage(
     id: String,
     content: String,
-    mediaUrl: String = "",
-    mediaType: String = "",
+    mediaUrl: String,
+    mediaType: String,
     isStreaming: Boolean,
   ) {
     dao.updateStreamingMessage(id, content, mediaUrl, mediaType, isStreaming)
