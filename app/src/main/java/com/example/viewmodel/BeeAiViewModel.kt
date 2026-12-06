@@ -20,7 +20,6 @@ import com.example.model.ChatMode
 import com.example.model.ConnectionStatus
 import com.example.model.MessageRole
 import com.example.model.Modality
-import com.example.model.ModelCapability
 import com.example.model.ModelFilterTab
 import com.example.utils.AttachmentHelper
 import com.example.utils.VoiceRecognizerHelper
@@ -77,12 +76,7 @@ data class BeeAiUiState(
         ?: availableModels.getOrElse(1) { availableModels.first() }
 
   val currentModelPillLabel: String
-    get() =
-      when (chatMode) {
-        ChatMode.BATTLE -> "Arena Battle"
-        ChatMode.SIDE_BY_SIDE -> "${primaryModel.name.substringBefore(" ")} vs ${secondaryModel.name.substringBefore(" ")}"
-        ChatMode.DIRECT -> primaryModel.name
-      }
+    get() = primaryModel.name
 }
 
 class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
@@ -93,16 +87,10 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
   private val activeConversationId = MutableStateFlow<String?>(null)
   private val draftState = MutableStateFlow(DraftOverlayState())
 
+  // সিঙ্গেল প্রম্পট মোড: প্রতি টার্নে শুধু একটা উত্তর (A) ট্র্যাক করা হয়।
   private var activeMessageAId: String? = null
-  private var activeMessageBId: String? = null
-  private var activeTurnConversationId: String? = null
-
-  // প্রতি টার্নের জন্য শেষ পাওয়া মিডিয়া ও সমাপ্তির অবস্থা।
-  // নতুন আপডেটে মিডিয়া খালি এলে আগেরটা ধরে রাখা হয়, যাতে ইমেজ মুছে না যায়।
   private var lastMediaA = ""
-  private var lastMediaB = ""
   private var doneA = false
-  private var doneB = false
 
   private val voiceHelper =
     VoiceRecognizerHelper(
@@ -160,7 +148,7 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
 
         BeeAiUiState(
           isDarkTheme = prefs.isDarkTheme,
-          chatMode = prefs.chatMode,
+          chatMode = ChatMode.DIRECT,
           modality = prefs.modality,
           primaryModelId = prefs.primaryModelId,
           secondaryModelId = prefs.secondaryModelId,
@@ -211,22 +199,22 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
     draftState.value = draftState.value.copy(promptText = text, mentionQuery = mention)
   }
 
+  // সিঙ্গেল মোড: "@" দিয়ে মডেল বাছলে শুধু প্রাইমারি মডেল বদলায়, মোড বদলায় না।
   fun insertMentionModel(model: ArenaModel) {
     val current = draftState.value.promptText
     val atIndex = current.lastIndexOf('@')
     val updatedPrompt = if (atIndex >= 0) current.substring(0, atIndex).trimEnd() else current
     val state = uiState.value
     viewModelScope.launch {
-      if (state.primaryModelId != model.id) {
-        prefsRepo.setSelectedModels(state.primaryModelId, model.id)
-        prefsRepo.setChatMode(ChatMode.SIDE_BY_SIDE)
-      }
+      prefsRepo.setSelectedModels(model.id, state.secondaryModelId)
+      prefsRepo.setChatMode(ChatMode.DIRECT)
     }
+    bridge.syncSelectionToWeb(state.modality, model)
     draftState.value =
       draftState.value.copy(
         promptText = updatedPrompt,
         mentionQuery = null,
-        snackbarMessage = "Comparing ${state.primaryModel.name} + ${model.name}",
+        snackbarMessage = "Model: ${model.name}",
       )
   }
 
@@ -234,8 +222,9 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch { prefsRepo.setDarkTheme(dark) }
   }
 
+  // সিঙ্গেল প্রম্পট মোড ছাড়া অন্য মোড সমর্থিত নয়, তাই সবসময় DIRECT রাখা হয়।
   fun selectChatMode(mode: ChatMode) {
-    viewModelScope.launch { prefsRepo.setChatMode(mode) }
+    viewModelScope.launch { prefsRepo.setChatMode(ChatMode.DIRECT) }
   }
 
   fun selectModality(modality: Modality) {
@@ -245,23 +234,14 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
     bridge.getAvailableModels(modality)
   }
 
+  // সিঙ্গেল মোড: সবসময় প্রাইমারি মডেল বদলায়। asSecondary-এর জন্য আলাদা মডেল নেই।
   fun selectModel(model: ArenaModel, asSecondary: Boolean = false) {
     val state = uiState.value
     viewModelScope.launch {
-      if (asSecondary) {
-        prefsRepo.setSelectedModels(state.primaryModelId, model.id)
-        prefsRepo.setChatMode(ChatMode.SIDE_BY_SIDE)
-      } else {
-        prefsRepo.setSelectedModels(model.id, state.secondaryModelId)
-        if (state.chatMode == ChatMode.BATTLE) {
-          prefsRepo.setChatMode(ChatMode.DIRECT)
-        }
-      }
+      prefsRepo.setSelectedModels(model.id, state.secondaryModelId)
+      prefsRepo.setChatMode(ChatMode.DIRECT)
     }
-    // ওয়েবে সবসময় প্রাইমারি মডেল সিঙ্ক হবে, যাতে অ্যাপ ও ওয়েব একই মডেল দেখায়।
-    // সেকেন্ডারি সিঙ্ক bridge-এ মাল্টি-মডেল সাপোর্ট যোগ হওয়ার পর করা হবে।
-    val primaryAfter = if (asSecondary) state.primaryModel else model
-    bridge.syncSelectionToWeb(state.modality, primaryAfter)
+    bridge.syncSelectionToWeb(state.modality, model)
   }
 
   fun toggleViewMore() {
@@ -302,8 +282,9 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
           updatePromptText("Explain how Elo ratings adapt to non-transitive model strengths in Arena battles")
         }
         QuickActionType.ARENA_BATTLE -> {
-          prefsRepo.setChatMode(ChatMode.BATTLE)
-          prefsRepo.setModality(Modality.AUTO)
+          // Battle মোড সিঙ্গেল-প্রম্পট ভার্সনে নেই, তাই সাধারণ টেক্সট প্রম্পট হিসেবে কাজ করে।
+          prefsRepo.setChatMode(ChatMode.DIRECT)
+          prefsRepo.setModality(Modality.TEXT)
           updatePromptText("Compare two creative solutions for an ultra-responsive mobile AI workflow")
         }
       }
@@ -311,11 +292,10 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun startNewChat() {
+    bridge.stopGeneration()
     bridge.startNewChatOnWeb()
     activeConversationId.value = null
-    activeTurnConversationId = null
     activeMessageAId = null
-    activeMessageBId = null
     resetTurnFlags()
     draftState.value =
       draftState.value.copy(
@@ -329,6 +309,8 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
   fun openConversation(conversationId: String) {
     bridge.stopGeneration()
     activeConversationId.value = conversationId
+    activeMessageAId = null
+    resetTurnFlags()
     draftState.value = draftState.value.copy(isStreaming = false, mentionQuery = null)
   }
 
@@ -414,42 +396,20 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
     val firstAttachment = attachments.firstOrNull()
 
     val convId = state.activeConversationId ?: UUID.randomUUID().toString()
+    // নতুন কথোপকথনের শিরোনাম হবে প্রথম প্রম্পট; পরের প্রম্পটে শিরোনাম বদলাবে না।
+    val existingTitle = state.conversations.firstOrNull { it.id == convId }?.title
+    val conversationTitle = existingTitle ?: finalPrompt
     activeConversationId.value = convId
-    activeTurnConversationId = convId
 
     val turnGroupId = UUID.randomUUID().toString()
     val userMsgId = UUID.randomUUID().toString()
     val msgAId = UUID.randomUUID().toString()
-    val msgBId =
-      if (state.chatMode == ChatMode.BATTLE || state.chatMode == ChatMode.SIDE_BY_SIDE) {
-        UUID.randomUUID().toString()
-      } else {
-        null
-      }
 
     activeMessageAId = msgAId
-    activeMessageBId = msgBId
     resetTurnFlags()
 
-    val modelsForTurn =
-      when (state.chatMode) {
-        ChatMode.DIRECT -> listOf(state.primaryModel)
-        ChatMode.SIDE_BY_SIDE -> listOf(state.primaryModel, state.secondaryModel)
-        ChatMode.BATTLE -> {
-          val pool =
-            state.availableModels
-              .filter {
-                it.id != ArenaCatalog.MAX_ROUTER_ID &&
-                  ModelCapability.BATTLE in it.capabilities
-              }
-              .shuffled()
-          if (pool.isEmpty()) {
-            listOf(state.primaryModel)
-          } else {
-            listOf(pool.first(), pool.getOrElse(1) { pool.first() })
-          }
-        }
-      }
+    // সিঙ্গেল মোড: শুধু প্রাইমারি মডেল।
+    val modelForTurn = state.primaryModel
 
     draftState.value =
       draftState.value.copy(
@@ -463,11 +423,11 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       chatRepo.saveConversation(
         id = convId,
-        title = finalPrompt,
-        chatMode = state.chatMode,
+        title = conversationTitle,
+        chatMode = ChatMode.DIRECT,
         modality = state.modality,
-        primaryModelId = modelsForTurn.first().id,
-        secondaryModelId = modelsForTurn.getOrElse(1) { modelsForTurn.first() }.id,
+        primaryModelId = modelForTurn.id,
+        secondaryModelId = state.secondaryModelId,
       )
       chatRepo.insertMessage(
         id = userMsgId,
@@ -480,103 +440,71 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
         attachmentName = combinedNames,
       )
 
-      val modelA = modelsForTurn.first()
-      val routedA =
-        if (modelA.id == ArenaCatalog.MAX_ROUTER_ID) {
+      val routed =
+        if (modelForTurn.id == ArenaCatalog.MAX_ROUTER_ID) {
           ArenaCatalog.resolveMaxRouteTarget(state.modality, finalPrompt)
         } else {
-          modelA
+          modelForTurn
         }
       chatRepo.insertMessage(
         id = msgAId,
         conversationId = convId,
         turnGroupId = turnGroupId,
         role = MessageRole.ASSISTANT_A,
-        modelId = routedA.id,
+        modelId = routed.id,
         revealedModelName =
-          when {
-            state.chatMode == ChatMode.BATTLE -> "Model A (Anonymous)"
-            modelA.id == ArenaCatalog.MAX_ROUTER_ID -> "Max → ${routedA.name}"
-            else -> modelA.name
+          if (modelForTurn.id == ArenaCatalog.MAX_ROUTER_ID) {
+            "Max → ${routed.name}"
+          } else {
+            modelForTurn.name
           },
         content = "",
         isStreaming = true,
       )
 
-      if (msgBId != null) {
-        val modelB = modelsForTurn.getOrElse(1) { modelA }
-        val routedB =
-          if (modelB.id == ArenaCatalog.MAX_ROUTER_ID) {
-            ArenaCatalog.resolveMaxRouteTarget(state.modality, finalPrompt)
-          } else {
-            modelB
-          }
-        chatRepo.insertMessage(
-          id = msgBId,
-          conversationId = convId,
-          turnGroupId = turnGroupId,
-          role = MessageRole.ASSISTANT_B,
-          modelId = routedB.id,
-          revealedModelName =
-            when {
-              state.chatMode == ChatMode.BATTLE -> "Model B (Anonymous)"
-              modelB.id == ArenaCatalog.MAX_ROUTER_ID -> "Max → ${routedB.name}"
-              else -> modelB.name
-            },
-          content = "",
-          isStreaming = true,
-        )
-      }
-
       bridge.sendPrompt(
-        chatMode = state.chatMode,
+        chatMode = ChatMode.DIRECT,
         modality = state.modality,
         prompt = finalPrompt,
-        selectedModels = modelsForTurn,
+        selectedModels = listOf(modelForTurn),
         attachmentBase64 = combinedBase64,
         attachmentName = combinedNames,
       )
     }
   }
 
+  // ব্যবহারকারী উত্তর থামালে বর্তমান কনটেন্ট ও মিডিয়া অক্ষত রেখে স্ট্রিমিং বন্ধ করা হয়।
   fun stopStreaming() {
     bridge.stopGeneration()
     draftState.value = draftState.value.copy(isStreaming = false)
     viewModelScope.launch {
-      activeMessageAId?.let { id ->
-        val existing = uiState.value.messages.firstOrNull { it.id == id }
-        if (existing != null) {
-          chatRepo.updateStreamingMessage(id, existing.content, isStreaming = false)
-        }
-      }
-      activeMessageBId?.let { id ->
-        val existing = uiState.value.messages.firstOrNull { it.id == id }
-        if (existing != null) {
-          chatRepo.updateStreamingMessage(id, existing.content, isStreaming = false)
-        }
-      }
+      val id = activeMessageAId ?: return@launch
+      val existing = uiState.value.messages.firstOrNull { it.id == id } ?: return@launch
+      chatRepo.updateStreamingMessage(
+        id = id,
+        content = existing.content,
+        mediaUrl = existing.mediaUrl,
+        mediaType = existing.mediaType,
+        isStreaming = false,
+      )
     }
   }
 
   private fun resetTurnFlags() {
     lastMediaA = ""
-    lastMediaB = ""
     doneA = false
-    doneB = false
   }
 
   private fun handleStreamUpdate(update: StreamUpdate) {
-    val isB = update.target == "B"
-    val targetMsgId = if (isB) activeMessageBId else activeMessageAId
-    if (targetMsgId == null) return
+    val targetMsgId = activeMessageAId ?: return
 
-    // নতুন মিডিয়া এলে সেটা নেওয়া হয়; খালি এলে আগের মিডিয়া ধরে রাখা হয়।
+    // নতুন মিডিয়া এলে সেটা নেওয়া হয়; খালি এলে আগের মিডিয়া ধরে রাখা হয়, যাতে ইমেজ না মুছে যায়।
     val media =
       if (update.mediaUrl.isNotEmpty()) {
-        if (isB) lastMediaB = update.mediaUrl else lastMediaA = update.mediaUrl
+        lastMediaA = update.mediaUrl
         update.mediaUrl
       } else {
-        if (isB) lastMediaB else lastMediaA
+        lastMediaA
       }
     val mediaType = if (media.isNotEmpty()) "image" else update.mediaType
 
@@ -589,51 +517,15 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
         isStreaming = !update.isDone,
       )
       if (update.isDone) {
-        if (isB) doneB = true else doneA = true
-        finishTurnIfComplete()
+        doneA = true
+        draftState.value = draftState.value.copy(isStreaming = false)
       }
     }
   }
 
-  private suspend fun finishTurnIfComplete() {
-    val bId = activeMessageBId
-    // বর্তমান bridge শুধু প্রথম মডেলের উত্তর পাঠায়। B-এর উত্তর না এলে সেটা স্পষ্ট বার্তা দিয়ে বন্ধ করা হয়,
-    // যাতে লোডিং অবস্থা আটকে না থাকে।
-    if (doneA && bId != null && !doneB) {
-      chatRepo.updateStreamingMessage(
-        id = bId,
-        content = "এই মডেলের উত্তর এখনো আসেনি। মডেল সিলেকশন ও আউটপুট সিঙ্ক যাচাই করুন।",
-        mediaUrl = "",
-        mediaType = "",
-        isStreaming = false,
-      )
-      doneB = true
-    }
-    if (doneA && (bId == null || doneB)) {
-      draftState.value = draftState.value.copy(isStreaming = false)
-    }
-  }
-
   fun submitBattleVote(turnGroupId: String, vote: BattleVote) {
-    val convId = uiState.value.activeConversationId ?: return
-    val turnMessages = uiState.value.messages.filter { it.turnGroupId == turnGroupId }
-    val msgA = turnMessages.firstOrNull { it.role == MessageRole.ASSISTANT_A.name }
-    val msgB = turnMessages.firstOrNull { it.role == MessageRole.ASSISTANT_B.name }
-    val nameA =
-      uiState.value.availableModels.firstOrNull { it.id == msgA?.modelId }?.name
-        ?: msgA?.modelId
-        ?: "Model A"
-    val nameB =
-      uiState.value.availableModels.firstOrNull { it.id == msgB?.modelId }?.name
-        ?: msgB?.modelId
-        ?: "Model B"
-
-    bridge.submitVote(vote)
-    viewModelScope.launch {
-      chatRepo.submitBattleVote(convId, turnGroupId, vote, nameA, nameB)
-      draftState.value =
-        draftState.value.copy(snackbarMessage = "Vote recorded: $nameA vs $nameB revealed!")
-    }
+    // সিঙ্গেল প্রম্পট মোডে ব্যাটল ভোট নেই।
+    draftState.value = draftState.value.copy(snackbarMessage = "Battle voting is not available in single-prompt mode.")
   }
 
   fun saveGeneratedMedia(mediaPathOrUrl: String) {
