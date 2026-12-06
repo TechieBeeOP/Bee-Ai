@@ -84,8 +84,8 @@ class ArenaWebViewBridge(
   private val bridgeBootstrapScript =
     """
     (function() {
-      if (window.__beeAiEngineVersion === 15) return;
-      window.__beeAiEngineVersion = 15;
+      if (window.__beeAiEngineVersion === 16) return;
+      window.__beeAiEngineVersion = 16;
 
       window.__beeAiState = {
         baselineResponses: [],
@@ -95,6 +95,7 @@ class ArenaWebViewBridge(
         stableTicks: 0,
         activeTurn: false,
         isImageMode: false,
+        lastError: '',
         syncQueue: Promise.resolve()
       };
 
@@ -110,6 +111,7 @@ class ArenaWebViewBridge(
         window.__beeAiState.stableTicks = 0;
         window.__beeAiState.activeTurn = false;
         window.__beeAiState.isImageMode = false;
+        window.__beeAiState.lastError = '';
       }
 
       function isChallengeOrAuthGate() {
@@ -424,7 +426,7 @@ class ArenaWebViewBridge(
         for (var c = 0; c < containers.length; c++) {
           var rect = containers[c].getBoundingClientRect();
           if (rect.width === 0 || rect.height === 0) continue;
-          var children = containers[c].querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"], button, li, [cmdk-item]');
+          var children = containers[c].querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"], [role="menuitemcheckbox"], button, li, [cmdk-item]');
           for (var i = 0; i < children.length; i++) {
             var el = children[i];
             var elRect = el.getBoundingClientRect();
@@ -437,7 +439,7 @@ class ArenaWebViewBridge(
         }
         if (items.length > 0) return items;
 
-        var fallback = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"]'));
+        var fallback = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"], [role="menuitemcheckbox"]'));
         return fallback.filter(function(el) {
           var r = el.getBoundingClientRect();
           return r.width > 0 && r.height > 0;
@@ -446,6 +448,126 @@ class ArenaWebViewBridge(
 
       function normalizeModelKey(str) {
         return (str || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+      }
+
+      function rowOf(el) {
+        if (!el) return el;
+        return el.closest('[role="option"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], button, li') || el;
+      }
+
+      function isOptionChecked(row) {
+        if (!row) return false;
+        if (row.matches && row.matches('[aria-checked="true"], [aria-selected="true"], [data-state="checked"]')) return true;
+        var inner = row.querySelectorAll('[aria-checked="true"], [aria-selected="true"], [data-state="checked"]');
+        if (inner.length > 0) return true;
+        var cb = row.querySelector('input[type="checkbox"], input[type="radio"]');
+        if (cb && cb.checked) return true;
+        var icons = row.querySelectorAll('svg');
+        for (var i = 0; i < icons.length; i++) {
+          var cls = (icons[i].getAttribute('class') || '').toString().toLowerCase();
+          if (cls.indexOf('check') !== -1) return true;
+        }
+        return false;
+      }
+
+      function labelOf(el) {
+        return normalizeModelKey(((el && el.innerText) || '').trim().split('\n')[0]);
+      }
+
+      function pickBestOption(options, targetName, targetId) {
+        var normName = normalizeModelKey(targetName);
+        var normId = normalizeModelKey(targetId);
+        var partial = null;
+        var partialCount = 0;
+        for (var i = 0; i < options.length; i++) {
+          var label = labelOf(options[i]);
+          if (!label) continue;
+          if (label === normName || label === normId) return options[i];
+          if ((normName && label.indexOf(normName) !== -1) || (normId && label.indexOf(normId) !== -1)) {
+            if (!partial) partial = options[i];
+            partialCount++;
+          }
+        }
+        return partialCount === 1 ? partial : null;
+      }
+
+      function findDeselectAllButton() {
+        var btns = Array.from(document.querySelectorAll('button, [role="button"]'));
+        for (var i = 0; i < btns.length; i++) {
+          var r = btns[i].getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) continue;
+          if (/^deselect all$/i.test((btns[i].innerText || '').trim())) return btns[i];
+        }
+        return null;
+      }
+
+      function findPickerSearchInput() {
+        return document.querySelector('input[placeholder*="Search" i], input[placeholder*="model" i], input[type="search"], [role="dialog"] input, [role="listbox"] input');
+      }
+
+      async function closeModelPicker() {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+        await sleep(250);
+      }
+
+      // Makes the target model the only selected one in Arena's multi-select picker.
+      // Returns true only if the target is confirmed checked.
+      async function forceSingleModel(targetName, targetId) {
+        var trigger = findModelPillInComposer();
+        if (!trigger) return false;
+        realClick(trigger);
+        await sleep(450);
+
+        var deselectAll = findDeselectAllButton();
+        if (deselectAll) {
+          realClick(deselectAll);
+          await sleep(350);
+        }
+
+        var normTarget = normalizeModelKey(targetName);
+        var normId = normalizeModelKey(targetId);
+        function isTargetLabel(label) {
+          return !!label && (label === normTarget || label === normId);
+        }
+
+        var searchInput = findPickerSearchInput();
+        if (searchInput) {
+          setReactTextareaValue(searchInput, targetName);
+          await sleep(400);
+        }
+
+        var target = pickBestOption(findVisibleDropdownItems(), targetName, targetId);
+        var verified = false;
+        if (target) {
+          var targetRow = rowOf(target);
+          if (!isOptionChecked(targetRow)) {
+            realClick(targetRow);
+            await sleep(350);
+          }
+          var recheck = pickBestOption(findVisibleDropdownItems(), targetName, targetId);
+          if (recheck) {
+            verified = isOptionChecked(rowOf(recheck));
+          }
+        }
+
+        if (searchInput) {
+          setReactTextareaValue(searchInput, '');
+          await sleep(350);
+        }
+
+        var all = findVisibleDropdownItems();
+        for (var i = 0; i < all.length; i++) {
+          var row = rowOf(all[i]);
+          var label = labelOf(all[i]);
+          if (isTargetLabel(label)) continue;
+          if (isOptionChecked(row)) {
+            realClick(row);
+            await sleep(250);
+          }
+        }
+
+        await closeModelPicker();
+        return verified;
       }
 
       async function selectModalityAndModel(modality, targetModelId, targetModelName, isMaxRouter) {
@@ -511,54 +633,13 @@ class ArenaWebViewBridge(
             }
           }
 
-          if (!targetModelId || targetModelId === 'max' || isMaxRouter) return;
+          if (!targetModelId || targetModelId === 'max' || isMaxRouter) return true;
 
           var rawQuery = (targetModelName && targetModelName.trim()) ? targetModelName.trim() : targetModelId.trim();
-          var normTarget = normalizeModelKey(rawQuery);
-          var normId = normalizeModelKey(targetModelId);
-
-          var modelTrigger = findModelPillInComposer();
-          if (modelTrigger) {
-            var currentNorm = normalizeModelKey(modelTrigger.innerText || '');
-            var alreadySelected = (normTarget && currentNorm.indexOf(normTarget) !== -1) || (normId && currentNorm.indexOf(normId) !== -1);
-            if (!alreadySelected) {
-              realClick(modelTrigger);
-              await sleep(380);
-
-              var searchInput = document.querySelector('input[placeholder*="Search" i], input[placeholder*="model" i], input[type="search"], [role="dialog"] input, [role="listbox"] input');
-              if (searchInput) {
-                setReactTextareaValue(searchInput, rawQuery);
-                await sleep(340);
-              }
-
-              var options = findVisibleDropdownItems();
-              var bestMatch = null;
-              for (var m = 0; m < options.length; m++) {
-                var optEl = options[m];
-                var optRaw = (optEl.innerText || '').trim();
-                if (!optRaw) continue;
-                var optNorm = normalizeModelKey(optRaw);
-                if (!optNorm) continue;
-                if (optNorm === normTarget || optNorm === normId) {
-                  bestMatch = optEl;
-                  break;
-                }
-                if (!bestMatch && ((normTarget && optNorm.indexOf(normTarget) !== -1) || (normId && optNorm.indexOf(normId) !== -1))) {
-                  bestMatch = optEl;
-                }
-              }
-
-              if (bestMatch) {
-                var clickable = bestMatch.closest('[role="option"], [role="menuitem"], button, li') || bestMatch;
-                realClick(clickable);
-                await sleep(320);
-                await closeStrayChatOrAgentMenu();
-              } else {
-                await closeStrayChatOrAgentMenu();
-              }
-            }
-          }
-        } catch (e) {}
+          return await forceSingleModel(rawQuery, targetModelId);
+        } catch (e) {
+          return undefined;
+        }
       }
 
       async function attachBase64ImageIfNeeded(base64Data) {
@@ -650,10 +731,10 @@ class ArenaWebViewBridge(
         var btns = Array.from(document.querySelectorAll('button'));
         for (var i = 0; i < btns.length; i++) {
           var b = btns[i];
-          var r = b.getBoundingClientRect();
+          var br = b.getBoundingClientRect();
           var aria = (b.getAttribute('aria-label') || '').toLowerCase();
           var title = (b.getAttribute('title') || '').toLowerCase();
-          if (aria.indexOf('sidebar') !== -1 || aria.indexOf('history') !== -1 || title.indexOf('sidebar') !== -1 || (r.top < 140 && r.left < 90 && b.querySelector('svg'))) {
+          if (aria.indexOf('sidebar') !== -1 || aria.indexOf('history') !== -1 || title.indexOf('sidebar') !== -1 || (br.top < 140 && br.left < 90 && b.querySelector('svg'))) {
             realClick(b);
             await sleep(350);
             return true;
@@ -752,21 +833,22 @@ class ArenaWebViewBridge(
             return 'GATE:' + gate;
           }
 
-          var textarea = document.querySelector('textarea:not([disabled]), [contenteditable="true"]');
-          if (!textarea) {
-            return 'NO_INPUT';
-          }
-
           var models = [];
           try { models = JSON.parse(selectedModelsJson || '[]'); } catch (e) {}
           var primaryEntry = models.length > 0 ? models[0] : { id: 'max', name: 'Max' };
           var primaryId = typeof primaryEntry === 'string' ? primaryEntry : (primaryEntry.id || 'max');
           var primaryName = typeof primaryEntry === 'string' ? primaryEntry : (primaryEntry.name || primaryId);
 
-          await selectModalityAndModel(modality, primaryId, primaryName, isMaxRouter);
+          window.__beeAiState.lastError = '';
+          var modelOk = await selectModalityAndModel(modality, primaryId, primaryName, isMaxRouter);
+          if (modelOk === false) {
+            window.__beeAiState.lastError = 'Arena.ai-তে "' + primaryName + '" মডেল পাওয়া যায়নি বা সিলেক্ট হয়নি। Arena Live খুলে একবার দেখুন।';
+            return 'MODEL_NOT_FOUND';
+          }
+
           await attachBase64ImageIfNeeded(attachmentBase64);
 
-          textarea = document.querySelector('textarea:not([disabled]), [contenteditable="true"]');
+          var textarea = document.querySelector('textarea:not([disabled]), [contenteditable="true"]');
           if (!textarea) return 'NO_INPUT';
 
           var existing = collectArenaResponseCards(prompt);
@@ -806,17 +888,25 @@ class ArenaWebViewBridge(
           if (gate) {
             return JSON.stringify({ gate: gate });
           }
+          if (window.__beeAiState.lastError) {
+            var errMsg = window.__beeAiState.lastError;
+            window.__beeAiState.lastError = '';
+            window.__beeAiState.activeTurn = false;
+            return JSON.stringify({ error: errMsg });
+          }
           if (!window.__beeAiState.activeTurn) {
             return JSON.stringify({ idle: true });
           }
 
           var allCards = collectArenaResponseCards(window.__beeAiState.lastPrompt);
           var base = window.__beeAiState.baselineResponses;
-          var freshCards = [];
+          var baseSet = {};
+          for (var b = 0; b < base.length; b++) baseSet[base[b]] = true;
 
+          var freshCards = [];
           for (var i = 0; i < allCards.length; i++) {
             var sig = allCards[i].side + '::' + allCards[i].text + '::' + allCards[i].mediaUrl;
-            if (i < base.length && base[i] === sig) continue;
+            if (baseSet[sig]) continue;
             if (!allCards[i].text && !allCards[i].mediaUrl) continue;
             freshCards.push(allCards[i]);
           }
@@ -1198,8 +1288,15 @@ class ArenaWebViewBridge(
                   return@runCatching
                 }
 
+                val err = obj.optString("error")
+                if (err.isNotEmpty()) {
+                  emitFallbackError(err)
+                  pollingJob?.cancel()
+                  return@runCatching
+                }
+
                 if (obj.optBoolean("idle", false)) {
-                  if (!sentPromptConfirmed && elapsedMs > 6000L) {
+                  if (!sentPromptConfirmed && elapsedMs > 15_000L) {
                     emitFallbackError(
                       "Arena.ai input box was not ready. Tap Arena Live at the top to refresh session and try again.",
                     )
