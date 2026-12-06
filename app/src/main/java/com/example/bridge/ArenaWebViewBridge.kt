@@ -84,8 +84,8 @@ class ArenaWebViewBridge(
   private val bridgeBootstrapScript =
     """
     (function() {
-      if (window.__beeAiEngineVersion === 13) return;
-      window.__beeAiEngineVersion = 13;
+      if (window.__beeAiEngineVersion === 14) return;
+      window.__beeAiEngineVersion = 14;
 
       window.__beeAiState = {
         baselineResponses: [],
@@ -100,6 +100,16 @@ class ArenaWebViewBridge(
 
       function sleep(ms) {
         return new Promise(function(resolve) { setTimeout(resolve, ms); });
+      }
+
+      function resetTurnTracking() {
+        window.__beeAiState.baselineResponses = [];
+        window.__beeAiState.lastPrompt = '';
+        window.__beeAiState.lastEmittedText = '';
+        window.__beeAiState.lastEmittedMedia = '';
+        window.__beeAiState.stableTicks = 0;
+        window.__beeAiState.activeTurn = false;
+        window.__beeAiState.isImageMode = false;
       }
 
       function isChallengeOrAuthGate() {
@@ -159,6 +169,49 @@ class ArenaWebViewBridge(
         }
       }
 
+      function extractBestImageFromContainer(containerEl) {
+        if (!containerEl) return '';
+        var imgs = containerEl.querySelectorAll('img');
+        var bestSrc = '';
+        var bestScore = 0;
+
+        for (var j = 0; j < imgs.length; j++) {
+          var img = imgs[j];
+          var src = img.currentSrc || img.src || '';
+          if (!src || src.indexOf('data:image/svg') !== -1) continue;
+          var lower = src.toLowerCase();
+          if (lower.indexOf('avatar') !== -1 || lower.indexOf('logo') !== -1 || lower.indexOf('icon') !== -1 || lower.indexOf('favicon') !== -1) continue;
+          if (img.closest('header, nav, form, [role="dialog"], [role="menu"]')) continue;
+
+          var rect = img.getBoundingClientRect();
+          var natW = img.naturalWidth || 0;
+          var natH = img.naturalHeight || 0;
+          var renW = rect.width || 0;
+          var renH = rect.height || 0;
+          var w = Math.max(natW, renW);
+          var h = Math.max(natH, renH);
+
+          var isGeneratedLike =
+            src.indexOf('blob:') === 0 ||
+            src.indexOf('data:image/') === 0 ||
+            lower.indexOf('generate') !== -1 ||
+            lower.indexOf('image') !== -1 ||
+            lower.indexOf('output') !== -1 ||
+            w >= 110 ||
+            h >= 110;
+
+          if (isGeneratedLike) {
+            var resolved = imgToDataUrlIfBlob(img);
+            var score = w * h;
+            if (resolved && score >= bestScore) {
+              bestScore = score;
+              bestSrc = resolved;
+            }
+          }
+        }
+        return bestSrc;
+      }
+
       function extractCardContent(cardEl, lastPrompt) {
         if (!cardEl) return { text: '', mediaUrl: '' };
         var clone = cardEl.cloneNode(true);
@@ -167,22 +220,11 @@ class ArenaWebViewBridge(
           noise[i].remove();
         }
         var text = stripCardHeaderNoise(clone.innerText || clone.textContent || '');
+        var mediaUrl = extractBestImageFromContainer(cardEl);
 
-        var mediaUrl = '';
-        var imgs = cardEl.querySelectorAll('img');
-        for (var j = 0; j < imgs.length; j++) {
-          var img = imgs[j];
-          var src = img.currentSrc || img.src || '';
-          if (!src || src.indexOf('data:image/svg') !== -1) continue;
-          var lower = src.toLowerCase();
-          if (lower.indexOf('avatar') !== -1 || lower.indexOf('logo') !== -1 || lower.indexOf('icon') !== -1) continue;
-          var rect = img.getBoundingClientRect();
-          var w = Math.max(img.naturalWidth || 0, rect.width || 0);
-          var h = Math.max(img.naturalHeight || 0, rect.height || 0);
-          if (w >= 90 || h >= 90 || src.indexOf('blob:') === 0 || src.indexOf('data:image/') === 0) {
-            mediaUrl = imgToDataUrlIfBlob(img);
-            break;
-          }
+        if (!mediaUrl && window.__beeAiState && window.__beeAiState.isImageMode) {
+          var mainArea = document.querySelector('main') || document.body;
+          mediaUrl = extractBestImageFromContainer(mainArea);
         }
 
         if (mediaUrl) {
@@ -237,6 +279,13 @@ class ArenaWebViewBridge(
           var fb = extractCardContent(block, lastPrompt);
           if (fb.text.length > 0 || fb.mediaUrl.length > 0) {
             results.push({ side: 'A', text: fb.text, mediaUrl: fb.mediaUrl });
+          }
+        }
+
+        if (results.length === 0 && window.__beeAiState && window.__beeAiState.isImageMode) {
+          var imgOnly = extractBestImageFromContainer(document.querySelector('main') || document.body);
+          if (imgOnly) {
+            results.push({ side: 'A', text: 'Generated image', mediaUrl: imgOnly });
           }
         }
         return results;
@@ -307,7 +356,6 @@ class ArenaWebViewBridge(
 
       function findModalityPillInComposer() {
         var btns = Array.from(document.querySelectorAll('button')).filter(isInsideBottomComposer);
-        // Sort left-to-right; modality pill sits right after Chat/Agent mode button and before Model button
         btns.sort(function(a, b) {
           return a.getBoundingClientRect().left - b.getBoundingClientRect().left;
         });
@@ -316,7 +364,7 @@ class ArenaWebViewBridge(
           var b = btns[i];
           var txt = (b.innerText || '').trim().toLowerCase();
           var aria = (b.getAttribute('aria-label') || '').trim().toLowerCase();
-          if (txt === '+' || txt === '' && b.querySelector('svg[class*="plus"]')) continue;
+          if (txt === '+' || (txt === '' && b.querySelector('svg[class*="plus"]'))) continue;
           if (txt === 'chat' || txt === 'agent' || txt === 'direct' || txt === 'battle' || txt === 'side-by-side') continue;
           if (txt === 'model' || txt.indexOf('model') === 0 || b.getAttribute('aria-haspopup') === 'listbox') continue;
 
@@ -330,7 +378,6 @@ class ArenaWebViewBridge(
           }
         }
 
-        // Fallback: button that contains an image/svg icon next to Chat/Agent
         for (var j = 0; j < btns.length; j++) {
           var cand = btns[j];
           var cTxt = (cand.innerText || '').trim().toLowerCase();
@@ -359,7 +406,6 @@ class ArenaWebViewBridge(
             return b;
           }
         }
-        // Last button on bottom-right of composer is typically the model selector
         for (var k = 0; k < btns.length; k++) {
           var t = (btns[k].innerText || '').trim().toLowerCase();
           if (t && t !== '+' && t !== 'chat' && t !== 'agent') {
@@ -541,6 +587,123 @@ class ArenaWebViewBridge(
         } catch (e) {}
       }
 
+      async function performNewChatOnWeb() {
+        try {
+          resetTurnTracking();
+          await closeStrayChatOrAgentMenu();
+
+          var candidates = Array.from(document.querySelectorAll('button, a'));
+          for (var i = 0; i < candidates.length; i++) {
+            var el = candidates[i];
+            var rect = el.getBoundingClientRect();
+            if (rect.width === 0 || rect.height === 0) continue;
+            var txt = (el.innerText || '').trim().toLowerCase();
+            var aria = (el.getAttribute('aria-label') || '').trim().toLowerCase();
+            var title = (el.getAttribute('title') || '').trim().toLowerCase();
+            if (
+              txt === 'new chat' ||
+              aria.indexOf('new chat') !== -1 ||
+              title.indexOf('new chat') !== -1 ||
+              (rect.top < 140 && rect.left > window.innerWidth * 0.75 && el.querySelector('svg'))
+            ) {
+              realClick(el);
+              await sleep(300);
+              return 'NEW_CHAT_CLICKED';
+            }
+          }
+
+          if (window.location.pathname !== '/' && window.location.pathname !== '') {
+            window.history.pushState({}, '', '/');
+            window.dispatchEvent(new PopStateEvent('popstate'));
+            await sleep(250);
+          }
+          return 'NEW_CHAT_RESET';
+        } catch (e) {
+          return 'NEW_CHAT_ERR';
+        }
+      }
+
+      async function ensureSidebarOpenIfNeeded() {
+        var sidebar = document.querySelector('aside, nav[aria-label*="chat" i], [data-testid*="sidebar"]');
+        if (sidebar) {
+          var r = sidebar.getBoundingClientRect();
+          if (r.width > 120 && r.height > 150) return true;
+        }
+        var btns = Array.from(document.querySelectorAll('button'));
+        for (var i = 0; i < btns.length; i++) {
+          var b = btns[i];
+          var r = b.getBoundingClientRect();
+          var aria = (b.getAttribute('aria-label') || '').toLowerCase();
+          var title = (b.getAttribute('title') || '').toLowerCase();
+          if (aria.indexOf('sidebar') !== -1 || aria.indexOf('history') !== -1 || title.indexOf('sidebar') !== -1 || (r.top < 140 && r.left < 90 && b.querySelector('svg'))) {
+            realClick(b);
+            await sleep(350);
+            return true;
+          }
+        }
+        return false;
+      }
+
+      async function performDeleteChatOnWeb(chatTitle) {
+        try {
+          if (!chatTitle || !chatTitle.trim()) return 'EMPTY_TITLE';
+          var needle = chatTitle.trim().toLowerCase().slice(0, 28);
+          await ensureSidebarOpenIfNeeded();
+
+          var allItems = Array.from(document.querySelectorAll('aside a, aside li, aside div, nav a, nav li, [role="listitem"]'));
+          var targetRow = null;
+
+          for (var i = 0; i < allItems.length; i++) {
+            var el = allItems[i];
+            var txt = (el.innerText || '').trim().toLowerCase();
+            if (!txt || txt.length > 140) continue;
+            if (txt.indexOf(needle) !== -1) {
+              targetRow = el;
+              break;
+            }
+          }
+
+          if (!targetRow) return 'NOT_FOUND';
+          realClick(targetRow);
+          await sleep(200);
+
+          var rowBtns = Array.from(targetRow.querySelectorAll('button'));
+          var menuBtn = rowBtns.find(function(b) {
+            var a = (b.getAttribute('aria-label') || '').toLowerCase();
+            return a.indexOf('more') !== -1 || a.indexOf('option') !== -1 || a.indexOf('delete') !== -1 || a.indexOf('menu') !== -1;
+          }) || rowBtns[rowBtns.length - 1];
+
+          if (menuBtn) {
+            realClick(menuBtn);
+            await sleep(260);
+          }
+
+          var actionItems = Array.from(document.querySelectorAll('[role="menuitem"], button'));
+          for (var j = 0; j < actionItems.length; j++) {
+            var actTxt = (actionItems[j].innerText || '').trim().toLowerCase();
+            var actAria = (actionItems[j].getAttribute('aria-label') || '').trim().toLowerCase();
+            if (actTxt === 'delete' || actTxt.indexOf('delete chat') !== -1 || actAria.indexOf('delete') !== -1) {
+              realClick(actionItems[j]);
+              await sleep(260);
+              break;
+            }
+          }
+
+          var confirmItems = Array.from(document.querySelectorAll('[role="dialog"] button, [role="alertdialog"] button, button'));
+          for (var k = 0; k < confirmItems.length; k++) {
+            var cTxt = (confirmItems[k].innerText || '').trim().toLowerCase();
+            if (cTxt === 'delete' || cTxt === 'confirm' || cTxt === 'yes, delete') {
+              realClick(confirmItems[k]);
+              await sleep(250);
+              break;
+            }
+          }
+          return 'DELETED_ATTEMPTED';
+        } catch (e) {
+          return 'DELETE_ERR';
+        }
+      }
+
       window.BeeAiBridge = {
         checkGate: function() {
           return isChallengeOrAuthGate();
@@ -549,6 +712,16 @@ class ArenaWebViewBridge(
           window.__beeAiState.syncQueue = window.__beeAiState.syncQueue.then(async function() {
             if (isChallengeOrAuthGate()) return;
             await selectModalityAndModel(modality, modelId, isMaxRouter);
+          }).catch(function() {});
+        },
+        newChat: function() {
+          window.__beeAiState.syncQueue = window.__beeAiState.syncQueue.then(async function() {
+            await performNewChatOnWeb();
+          }).catch(function() {});
+        },
+        deleteChat: function(chatTitle) {
+          window.__beeAiState.syncQueue = window.__beeAiState.syncQueue.then(async function() {
+            await performDeleteChatOnWeb(chatTitle);
           }).catch(function() {});
         },
         sendPrompt: async function(modality, prompt, selectedModelsJson, isMaxRouter, attachmentBase64) {
@@ -787,6 +960,32 @@ class ArenaWebViewBridge(
             ${JSONObject.quote(model.id)},
             $isMax
           );
+        }
+        """
+          .trimIndent()
+      wv.evaluateJavascript(js, null)
+    }
+  }
+
+  fun startNewChatOnWeb() {
+    pollingJob?.cancel()
+    pendingRequest = null
+    mainHandler.post {
+      val wv = getSharedWebView() ?: return@post
+      wv.evaluateJavascript(bridgeBootstrapScript, null)
+      wv.evaluateJavascript("if (window.BeeAiBridge && window.BeeAiBridge.newChat) { window.BeeAiBridge.newChat(); }", null)
+    }
+  }
+
+  fun deleteChatOnWeb(chatTitle: String) {
+    if (chatTitle.isBlank()) return
+    mainHandler.post {
+      val wv = getSharedWebView() ?: return@post
+      wv.evaluateJavascript(bridgeBootstrapScript, null)
+      val js =
+        """
+        if (window.BeeAiBridge && window.BeeAiBridge.deleteChat) {
+          window.BeeAiBridge.deleteChat(${JSONObject.quote(chatTitle)});
         }
         """
           .trimIndent()
