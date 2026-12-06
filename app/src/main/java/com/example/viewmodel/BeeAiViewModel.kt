@@ -304,8 +304,12 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun startNewChat() {
-    bridge.stopGeneration()
+    bridge.startNewChatOnWeb()
     activeConversationId.value = null
+    activeTurnConversationId = null
+    activeMessageAId = null
+    activeMessageBId = null
+    activeDoneCount = 0
     draftState.value =
       draftState.value.copy(
         promptText = "",
@@ -322,6 +326,11 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun deleteConversation(conversationId: String) {
+    val targetTitle =
+      uiState.value.conversations.firstOrNull { it.id == conversationId }?.title.orEmpty()
+    if (targetTitle.isNotBlank()) {
+      bridge.deleteChatOnWeb(targetTitle)
+    }
     viewModelScope.launch {
       chatRepo.deleteConversation(conversationId)
       if (activeConversationId.value == conversationId) {
