@@ -96,7 +96,13 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
   private var activeMessageAId: String? = null
   private var activeMessageBId: String? = null
   private var activeTurnConversationId: String? = null
-  private var activeDoneCount = 0
+
+  // প্রতি টার্নের জন্য শেষ পাওয়া মিডিয়া ও সমাপ্তির অবস্থা।
+  // নতুন আপডেটে মিডিয়া খালি এলে আগেরটা ধরে রাখা হয়, যাতে ইমেজ মুছে না যায়।
+  private var lastMediaA = ""
+  private var lastMediaB = ""
+  private var doneA = false
+  private var doneB = false
 
   private val voiceHelper =
     VoiceRecognizerHelper(
@@ -252,9 +258,10 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
         }
       }
     }
-    if (!asSecondary) {
-      bridge.syncSelectionToWeb(state.modality, model)
-    }
+    // ওয়েবে সবসময় প্রাইমারি মডেল সিঙ্ক হবে, যাতে অ্যাপ ও ওয়েব একই মডেল দেখায়।
+    // সেকেন্ডারি সিঙ্ক bridge-এ মাল্টি-মডেল সাপোর্ট যোগ হওয়ার পর করা হবে।
+    val primaryAfter = if (asSecondary) state.primaryModel else model
+    bridge.syncSelectionToWeb(state.modality, primaryAfter)
   }
 
   fun toggleViewMore() {
@@ -309,7 +316,7 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
     activeTurnConversationId = null
     activeMessageAId = null
     activeMessageBId = null
-    activeDoneCount = 0
+    resetTurnFlags()
     draftState.value =
       draftState.value.copy(
         promptText = "",
@@ -422,7 +429,7 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
 
     activeMessageAId = msgAId
     activeMessageBId = msgBId
-    activeDoneCount = 0
+    resetTurnFlags()
 
     val modelsForTurn =
       when (state.chatMode) {
@@ -436,7 +443,11 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
                   ModelCapability.BATTLE in it.capabilities
               }
               .shuffled()
-          listOf(pool.first(), pool.getOrElse(1) { pool.first() })
+          if (pool.isEmpty()) {
+            listOf(state.primaryModel)
+          } else {
+            listOf(pool.first(), pool.getOrElse(1) { pool.first() })
+          }
         }
       }
 
@@ -547,25 +558,59 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  private fun resetTurnFlags() {
+    lastMediaA = ""
+    lastMediaB = ""
+    doneA = false
+    doneB = false
+  }
+
   private fun handleStreamUpdate(update: StreamUpdate) {
-    val targetMsgId = if (update.target == "B") activeMessageBId else activeMessageAId
+    val isB = update.target == "B"
+    val targetMsgId = if (isB) activeMessageBId else activeMessageAId
     if (targetMsgId == null) return
-    val expectedTargets = if (activeMessageBId != null) 2 else 1
+
+    // নতুন মিডিয়া এলে সেটা নেওয়া হয়; খালি এলে আগের মিডিয়া ধরে রাখা হয়।
+    val media =
+      if (update.mediaUrl.isNotEmpty()) {
+        if (isB) lastMediaB = update.mediaUrl else lastMediaA = update.mediaUrl
+        update.mediaUrl
+      } else {
+        if (isB) lastMediaB else lastMediaA
+      }
+    val mediaType = if (media.isNotEmpty()) "image" else update.mediaType
 
     viewModelScope.launch {
       chatRepo.updateStreamingMessage(
         id = targetMsgId,
         content = update.text,
-        mediaUrl = update.mediaUrl,
-        mediaType = update.mediaType,
+        mediaUrl = media,
+        mediaType = mediaType,
         isStreaming = !update.isDone,
       )
       if (update.isDone) {
-        activeDoneCount += 1
-        if (activeDoneCount >= expectedTargets) {
-          draftState.value = draftState.value.copy(isStreaming = false)
-        }
+        if (isB) doneB = true else doneA = true
+        finishTurnIfComplete()
       }
+    }
+  }
+
+  private suspend fun finishTurnIfComplete() {
+    val bId = activeMessageBId
+    // বর্তমান bridge শুধু প্রথম মডেলের উত্তর পাঠায়। B-এর উত্তর না এলে সেটা স্পষ্ট বার্তা দিয়ে বন্ধ করা হয়,
+    // যাতে লোডিং অবস্থা আটকে না থাকে।
+    if (doneA && bId != null && !doneB) {
+      chatRepo.updateStreamingMessage(
+        id = bId,
+        content = "এই মডেলের উত্তর এখনো আসেনি। মডেল সিলেকশন ও আউটপুট সিঙ্ক যাচাই করুন।",
+        mediaUrl = "",
+        mediaType = "",
+        isStreaming = false,
+      )
+      doneB = true
+    }
+    if (doneA && (bId == null || doneB)) {
+      draftState.value = draftState.value.copy(isStreaming = false)
     }
   }
 
