@@ -84,8 +84,8 @@ class ArenaWebViewBridge(
   private val bridgeBootstrapScript =
     """
     (function() {
-      if (window.__beeAiEngineVersion === 12) return;
-      window.__beeAiEngineVersion = 12;
+      if (window.__beeAiEngineVersion === 13) return;
+      window.__beeAiEngineVersion = 13;
 
       window.__beeAiState = {
         baselineResponses: [],
@@ -97,6 +97,10 @@ class ArenaWebViewBridge(
         isImageMode: false,
         syncQueue: Promise.resolve()
       };
+
+      function sleep(ms) {
+        return new Promise(function(resolve) { setTimeout(resolve, ms); });
+      }
 
       function isChallengeOrAuthGate() {
         try {
@@ -244,10 +248,17 @@ class ArenaWebViewBridge(
           el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
         } catch (e) {}
         var opts = { bubbles: true, cancelable: true, view: window };
-        el.dispatchEvent(new PointerEvent('pointerdown', opts));
-        el.dispatchEvent(new MouseEvent('mousedown', opts));
-        el.click();
-        el.dispatchEvent(new MouseEvent('mouseup', opts));
+        if (typeof PointerEvent === 'function') {
+          el.dispatchEvent(new PointerEvent('pointerdown', opts));
+          el.dispatchEvent(new MouseEvent('mousedown', opts));
+          el.click();
+          el.dispatchEvent(new MouseEvent('mouseup', opts));
+          el.dispatchEvent(new PointerEvent('pointerup', opts));
+        } else {
+          el.dispatchEvent(new MouseEvent('mousedown', opts));
+          el.click();
+          el.dispatchEvent(new MouseEvent('mouseup', opts));
+        }
       }
 
       function setReactTextareaValue(el, value) {
@@ -271,56 +282,44 @@ class ArenaWebViewBridge(
 
       function isInsideBottomComposer(el) {
         if (!el) return false;
-        var form = el.closest('form');
-        if (form) return true;
         var rect = el.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) return false;
+        if (el.closest('form')) return true;
         return rect.top > window.innerHeight * 0.65;
       }
 
-      async function forceDirectSingleMode() {
+      async function closeStrayChatOrAgentMenu() {
         try {
-          var allBtns = Array.from(document.querySelectorAll('button')).filter(isInsideBottomComposer);
-          for (var i = 0; i < allBtns.length; i++) {
-            var txt = (allBtns[i].innerText || '').trim().toLowerCase();
-            if (txt === 'direct' || txt === 'direct chat') {
-              var state = allBtns[i].getAttribute('data-state') || allBtns[i].getAttribute('aria-selected') || '';
-              if (state === 'active' || state === 'true') return;
+          var openMenus = document.querySelectorAll('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]');
+          for (var i = 0; i < openMenus.length; i++) {
+            var txt = (openMenus[i].innerText || '').toLowerCase();
+            if (txt.indexOf('compare and test the latest models') !== -1 || txt.indexOf('let agents get work done for you') !== -1) {
+              document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+              await sleep(120);
+              var h1 = document.querySelector('h1');
+              if (h1) realClick(h1);
+              await sleep(150);
+              return;
             }
-          }
-
-          var modeTrigger = null;
-          for (var j = 0; j < allBtns.length; j++) {
-            var label = (allBtns[j].innerText || '').trim().toLowerCase();
-            if (label === 'chat' || label === 'battle' || label === 'side-by-side' || label === 'side by side') {
-              modeTrigger = allBtns[j];
-              break;
-            }
-          }
-
-          if (modeTrigger) {
-            realClick(modeTrigger);
-            await new Promise(r => setTimeout(r, 280));
-
-            var items = document.querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"], [role="menu"] button, [role="listbox"] button, [role="dialog"] button');
-            for (var k = 0; k < items.length; k++) {
-              var itemTxt = (items[k].innerText || '').trim().toLowerCase();
-              if (itemTxt === 'direct' || itemTxt === 'direct chat' || itemTxt.indexOf('direct\n') === 0) {
-                realClick(items[k]);
-                await new Promise(r => setTimeout(r, 280));
-                return;
-              }
-            }
-            document.body.click();
           }
         } catch (e) {}
       }
 
       function findModalityPillInComposer() {
         var btns = Array.from(document.querySelectorAll('button')).filter(isInsideBottomComposer);
+        // Sort left-to-right; modality pill sits right after Chat/Agent mode button and before Model button
+        btns.sort(function(a, b) {
+          return a.getBoundingClientRect().left - b.getBoundingClientRect().left;
+        });
+
         for (var i = 0; i < btns.length; i++) {
           var b = btns[i];
           var txt = (b.innerText || '').trim().toLowerCase();
           var aria = (b.getAttribute('aria-label') || '').trim().toLowerCase();
+          if (txt === '+' || txt === '' && b.querySelector('svg[class*="plus"]')) continue;
+          if (txt === 'chat' || txt === 'agent' || txt === 'direct' || txt === 'battle' || txt === 'side-by-side') continue;
+          if (txt === 'model' || txt.indexOf('model') === 0 || b.getAttribute('aria-haspopup') === 'listbox') continue;
+
           if (
             txt === 't' || txt === 'text' || txt === 'img' || txt === 'image' ||
             txt === 'code' || txt === '</>' || txt === 'web' || txt === 'search' ||
@@ -330,19 +329,83 @@ class ArenaWebViewBridge(
             return b;
           }
         }
+
+        // Fallback: button that contains an image/svg icon next to Chat/Agent
+        for (var j = 0; j < btns.length; j++) {
+          var cand = btns[j];
+          var cTxt = (cand.innerText || '').trim().toLowerCase();
+          if (cTxt === '+' || cTxt === 'chat' || cTxt === 'agent' || cTxt.indexOf('model') === 0) continue;
+          if (cand.querySelector('svg, img')) {
+            return cand;
+          }
+        }
         return null;
+      }
+
+      function findModelPillInComposer() {
+        var btns = Array.from(document.querySelectorAll('button')).filter(isInsideBottomComposer);
+        btns.sort(function(a, b) {
+          return b.getBoundingClientRect().left - a.getBoundingClientRect().left;
+        });
+
+        for (var i = 0; i < btns.length; i++) {
+          var b = btns[i];
+          var txt = (b.innerText || '').trim().toLowerCase();
+          var hasPop = b.getAttribute('aria-haspopup');
+          if (txt === '+' || txt === 'chat' || txt === 'agent' || txt === 't' || txt === 'img' || txt === 'code' || txt === '</>' || txt === 'auto' || txt === 'a') {
+            continue;
+          }
+          if (txt === 'model' || txt.indexOf('model') === 0 || hasPop === 'listbox' || hasPop === 'dialog' || hasPop === 'menu') {
+            return b;
+          }
+        }
+        // Last button on bottom-right of composer is typically the model selector
+        for (var k = 0; k < btns.length; k++) {
+          var t = (btns[k].innerText || '').trim().toLowerCase();
+          if (t && t !== '+' && t !== 'chat' && t !== 'agent') {
+            return btns[k];
+          }
+        }
+        return null;
+      }
+
+      function findVisibleDropdownItems() {
+        var containers = Array.from(document.querySelectorAll('[role="menu"], [role="listbox"], [role="dialog"], [data-radix-popper-content-wrapper], [data-floating-ui-portal]'));
+        var items = [];
+        for (var c = 0; c < containers.length; c++) {
+          var rect = containers[c].getBoundingClientRect();
+          if (rect.width === 0 || rect.height === 0) continue;
+          var children = containers[c].querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"], button, li, div[tabindex], div');
+          for (var i = 0; i < children.length; i++) {
+            var el = children[i];
+            var elRect = el.getBoundingClientRect();
+            if (elRect.width === 0 || elRect.height === 0) continue;
+            var label = (el.innerText || '').trim();
+            if (!label || label.length > 120) continue;
+            items.push(el);
+          }
+        }
+        if (items.length > 0) return items;
+
+        var fallback = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"]'));
+        return fallback.filter(function(el) {
+          var r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        });
       }
 
       async function selectModalityAndModel(modality, targetModelId, isMaxRouter) {
         try {
+          await closeStrayChatOrAgentMenu();
+
           var modConfig = {
             'IMAGE': {
               already: ['img', 'image'],
-              keywords: ['image', 'img', 'generate and edit images']
+              keywords: ['image', 'img', 'generate and edit images', 'generate images']
             },
             'CODE': {
               already: ['code', '</>'],
-              keywords: ['code', 'generate websites and apps', 'webdev']
+              keywords: ['code', 'generate websites and apps', 'webdev', 'build a website']
             },
             'WEB_SEARCH': {
               already: ['web', 'search'],
@@ -367,71 +430,67 @@ class ArenaWebViewBridge(
             var modTrigger = findModalityPillInComposer();
             if (modTrigger) {
               var currentMod = (modTrigger.innerText || '').trim().toLowerCase();
-              if (cfg.already.indexOf(currentMod) === -1) {
+              var alreadyMatches = cfg.already.indexOf(currentMod) !== -1;
+              if (!alreadyMatches) {
                 realClick(modTrigger);
-                await new Promise(r => setTimeout(r, 280));
+                await sleep(320);
 
-                var menuItems = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"], [role="menu"] button, [role="listbox"] button, [role="dialog"] button, div[role="menu"] > div, div[role="listbox"] > div'));
+                var menuItems = findVisibleDropdownItems();
                 var picked = false;
                 for (var mi = 0; mi < menuItems.length; mi++) {
                   var mTxt = (menuItems[mi].innerText || '').trim().toLowerCase();
-                  if (!mTxt || mTxt.length > 90) continue;
+                  if (!mTxt) continue;
                   for (var mk = 0; mk < cfg.keywords.length; mk++) {
                     if (mTxt === cfg.keywords[mk] || mTxt.indexOf(cfg.keywords[mk]) !== -1) {
                       realClick(menuItems[mi]);
                       picked = true;
-                      await new Promise(r => setTimeout(r, 300));
+                      await sleep(360);
                       break;
                     }
                   }
                   if (picked) break;
                 }
                 if (!picked) {
-                  document.body.click();
+                  await closeStrayChatOrAgentMenu();
                 }
               }
             }
           }
 
-          if (!targetModelId || targetModelId === 'max') return;
+          if (!targetModelId || targetModelId === 'max' || isMaxRouter) return;
 
           var desiredName = targetModelId.toLowerCase();
-          var modelTrigger = null;
-          var allBtns = Array.from(document.querySelectorAll('button')).filter(isInsideBottomComposer);
-          for (var b = allBtns.length - 1; b >= 0; b--) {
-            var t = (allBtns[b].innerText || '').trim().toLowerCase();
-            var hasPop = allBtns[b].getAttribute('aria-haspopup');
-            if (
-              t === 'model' || t.indexOf('model') === 0 ||
-              hasPop === 'listbox' || hasPop === 'dialog' || hasPop === 'menu'
-            ) {
-              if (t !== 'chat' && t !== 't' && t !== 'img' && t !== 'code' && t !== '</>' && t !== 'auto') {
-                modelTrigger = allBtns[b];
-                break;
-              }
-            }
-          }
-
+          var modelTrigger = findModelPillInComposer();
           if (modelTrigger) {
             var currentLabel = (modelTrigger.innerText || '').toLowerCase();
             if (currentLabel.indexOf(desiredName) === -1) {
               realClick(modelTrigger);
-              await new Promise(r => setTimeout(r, 340));
+              await sleep(360);
 
-              var searchInput = document.querySelector('input[placeholder*="Search" i], input[type="search"], [role="dialog"] input, [role="listbox"] input');
+              var searchInput = document.querySelector('input[placeholder*="Search" i], input[placeholder*="model" i], input[type="search"], [role="dialog"] input, [role="listbox"] input');
               if (searchInput) {
                 setReactTextareaValue(searchInput, targetModelId);
-                await new Promise(r => setTimeout(r, 260));
+                await sleep(300);
               }
 
-              var options = document.querySelectorAll('[role="option"], [data-model-id], [role="dialog"] button, [role="listbox"] button, [role="menu"] button');
+              var options = findVisibleDropdownItems();
+              var bestMatch = null;
               for (var m = 0; m < options.length; m++) {
                 var optText = (options[m].innerText || '').trim().toLowerCase();
-                if (optText && optText.indexOf(desiredName) !== -1) {
-                  realClick(options[m]);
-                  await new Promise(r => setTimeout(r, 260));
+                if (!optText) continue;
+                if (optText === desiredName) {
+                  bestMatch = options[m];
                   break;
                 }
+                if (!bestMatch && optText.indexOf(desiredName) !== -1) {
+                  bestMatch = options[m];
+                }
+              }
+              if (bestMatch) {
+                realClick(bestMatch);
+                await sleep(280);
+              } else {
+                await closeStrayChatOrAgentMenu();
               }
             }
           }
@@ -478,7 +537,7 @@ class ArenaWebViewBridge(
           }
           fileInput.files = dt.files;
           fileInput.dispatchEvent(new Event('change', { bubbles: true }));
-          await new Promise(r => setTimeout(r, 550));
+          await sleep(550);
         } catch (e) {}
       }
 
@@ -489,7 +548,6 @@ class ArenaWebViewBridge(
         syncSelection: function(modality, modelId, isMaxRouter) {
           window.__beeAiState.syncQueue = window.__beeAiState.syncQueue.then(async function() {
             if (isChallengeOrAuthGate()) return;
-            await forceDirectSingleMode();
             await selectModalityAndModel(modality, modelId, isMaxRouter);
           }).catch(function() {});
         },
@@ -512,7 +570,6 @@ class ArenaWebViewBridge(
           try { models = JSON.parse(selectedModelsJson || '[]'); } catch (e) {}
           var primaryId = models.length > 0 ? models[0] : 'max';
 
-          await forceDirectSingleMode();
           await selectModalityAndModel(modality, primaryId, isMaxRouter);
           await attachBase64ImageIfNeeded(attachmentBase64);
 
@@ -529,7 +586,7 @@ class ArenaWebViewBridge(
           window.__beeAiState.isImageMode = (modality === 'IMAGE' || (attachmentBase64 && attachmentBase64.length > 32));
 
           setReactTextareaValue(textarea, prompt);
-          await new Promise(r => setTimeout(r, 240));
+          await sleep(240);
 
           var submitBtn = document.querySelector('button[type="submit"], button[aria-label*="Send" i], button[data-testid*="send"]');
           if (submitBtn && !submitBtn.disabled) {
