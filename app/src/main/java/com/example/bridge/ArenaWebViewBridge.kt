@@ -84,8 +84,8 @@ class ArenaWebViewBridge(
   private val bridgeBootstrapScript =
     """
     (function() {
-      if (window.__beeAiEngineVersion === 17) return;
-      window.__beeAiEngineVersion = 17;
+      if (window.__beeAiEngineVersion === 19) return;
+      window.__beeAiEngineVersion = 19;
 
       window.__beeAiState = {
         baselineResponses: [],
@@ -441,7 +441,7 @@ class ArenaWebViewBridge(
         for (var c = 0; c < containers.length; c++) {
           var rect = containers[c].getBoundingClientRect();
           if (rect.width === 0 || rect.height === 0) continue;
-          var children = containers[c].querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"], [role="menuitemcheckbox"], button, li, [cmdk-item]');
+          var children = containers[c].querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"], [role="menuitemcheckbox"], button, li, [cmdk-item], div');
           for (var i = 0; i < children.length; i++) {
             var el = children[i];
             var elRect = el.getBoundingClientRect();
@@ -449,7 +449,16 @@ class ArenaWebViewBridge(
             if (el.tagName === 'INPUT') continue;
             var label = (el.innerText || '').trim();
             if (!label || label.length > 140) continue;
-            items.push(el);
+            var dup = false;
+            for (var d = 0; d < items.length; d++) {
+              if (items[d].contains(el)) { dup = true; break; }
+            }
+            if (!dup) {
+              for (var e = items.length - 1; e >= 0; e--) {
+                if (el.contains(items[e])) items.splice(e, 1);
+              }
+              items.push(el);
+            }
           }
         }
         if (items.length > 0) return items;
@@ -470,19 +479,41 @@ class ArenaWebViewBridge(
         return el.closest('[role="option"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], button, li') || el;
       }
 
+      function isGreenColor(colorStr) {
+        if (!colorStr) return false;
+        var m = colorStr.match(/\d+(\.\d+)?/g);
+        if (!m || m.length < 3) return false;
+        var r = parseFloat(m[0]), g = parseFloat(m[1]), b = parseFloat(m[2]);
+        return g > 110 && g > r + 25 && g > b + 25;
+      }
+
+      function hasCheckIcon(root) {
+        var icons = root.querySelectorAll('svg, img, i, span');
+        for (var i = 0; i < icons.length; i++) {
+          var node = icons[i];
+          var cls = ((node.getAttribute && node.getAttribute('class')) || '').toString().toLowerCase();
+          if (cls.indexOf('check') !== -1) return true;
+          if (node.tagName && node.tagName.toLowerCase() === 'svg') {
+            var paths = node.querySelectorAll('path, polyline');
+            for (var p = 0; p < paths.length; p++) {
+              var d = (paths[p].getAttribute('d') || '') + ' ' + (paths[p].getAttribute('points') || '');
+              if (d.indexOf('M9 16.17') !== -1 || d.indexOf('20 6 9 17 4 12') !== -1 || d.indexOf('M20 6') !== -1) return true;
+            }
+          }
+          try {
+            if (isGreenColor(window.getComputedStyle(node).color)) return true;
+          } catch (e) {}
+        }
+        return false;
+      }
+
       function isOptionChecked(row) {
         if (!row) return false;
         if (row.matches && row.matches('[aria-checked="true"], [aria-selected="true"], [data-state="checked"]')) return true;
-        var inner = row.querySelectorAll('[aria-checked="true"], [aria-selected="true"], [data-state="checked"]');
-        if (inner.length > 0) return true;
+        if (row.querySelector('[aria-checked="true"], [aria-selected="true"], [data-state="checked"]')) return true;
         var cb = row.querySelector('input[type="checkbox"], input[type="radio"]');
         if (cb && cb.checked) return true;
-        var icons = row.querySelectorAll('svg');
-        for (var i = 0; i < icons.length; i++) {
-          var cls = (icons[i].getAttribute('class') || '').toString().toLowerCase();
-          if (cls.indexOf('check') !== -1) return true;
-        }
-        return false;
+        return hasCheckIcon(row);
       }
 
       function labelOf(el) {
@@ -506,6 +537,18 @@ class ArenaWebViewBridge(
         return partialCount === 1 ? partial : null;
       }
 
+      function pickLooseOption(options, targetId) {
+        var normId = normalizeModelKey(targetId);
+        if (normId.length < 6) return null;
+        var prefix = normId.slice(0, Math.min(normId.length, 12));
+        for (var i = 0; i < options.length; i++) {
+          var label = labelOf(options[i]);
+          if (!label || label.length < 4) continue;
+          if (label.indexOf(prefix) === 0 || normId.indexOf(label) === 0) return options[i];
+        }
+        return null;
+      }
+
       function findDeselectAllButton() {
         var btns = Array.from(document.querySelectorAll('button, [role="button"]'));
         for (var i = 0; i < btns.length; i++) {
@@ -522,11 +565,74 @@ class ArenaWebViewBridge(
 
       async function closeModelPicker() {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
-        await sleep(250);
+        await sleep(300);
       }
 
-      // Arena-র মোড (Chat / Battle / Side-by-Side) কে সবসময় Chat-এ রাখে।
-      // Chat না হলে মোড পিল খুলে Chat বেছে নেয়।
+      // Max রাউটার নির্বাচন: Arena-র পিকারে "Max" বেছে নেয়। অন্য মডেল সরিয়ে দেয়।
+      // Max পাওয়া না গেলে বা পিল না থাকলেও প্রম্পট বন্ধ করে না, তাই true ফেরত দেয়।
+      async function selectMaxRouter() {
+        try {
+          var trigger = findModelPillInComposer();
+          if (!trigger) return true;
+
+          var currentPill = normalizeModelKey(trigger.innerText || '');
+          if (currentPill.indexOf('max') === 0) return true;
+
+          realClick(trigger);
+          await sleep(550);
+
+          var deselectAll = findDeselectAllButton();
+          if (deselectAll) {
+            realClick(deselectAll);
+            await sleep(300);
+          }
+
+          var searchInput = findPickerSearchInput();
+          if (searchInput) {
+            setReactTextareaValue(searchInput, 'Max');
+            await sleep(450);
+          }
+
+          var options = findVisibleDropdownItems();
+          var maxRow = null;
+          for (var i = 0; i < options.length; i++) {
+            if (labelOf(options[i]) === 'max') {
+              maxRow = options[i];
+              break;
+            }
+          }
+
+          if (maxRow) {
+            var row = rowOf(maxRow);
+            if (!isOptionChecked(row)) {
+              realClick(row);
+              await sleep(400);
+            }
+          }
+
+          if (searchInput) {
+            setReactTextareaValue(searchInput, '');
+            await sleep(300);
+          }
+
+          // Max ছাড়া বাকি যেসব মডেল সিলেক্টেড, সেগুলো আনচেক করা হয়।
+          var all = findVisibleDropdownItems();
+          for (var j = 0; j < all.length; j++) {
+            var r2 = rowOf(all[j]);
+            if (labelOf(all[j]) === 'max') continue;
+            if (isOptionChecked(r2)) {
+              realClick(r2);
+              await sleep(220);
+            }
+          }
+
+          await closeModelPicker();
+          return true;
+        } catch (e) {
+          return true;
+        }
+      }
+
       async function ensureDirectChatMode() {
         try {
           await closeStrayChatOrAgentMenu();
@@ -560,18 +666,16 @@ class ArenaWebViewBridge(
         }
       }
 
-      // Makes the target model the only selected one in Arena's multi-select picker.
-      // Returns true only if the target is confirmed checked.
-      async function forceSingleModel(targetName, targetId) {
+      async function tryPickModelOnce(targetName, targetId) {
         var trigger = findModelPillInComposer();
         if (!trigger) return false;
         realClick(trigger);
-        await sleep(450);
+        await sleep(550);
 
         var deselectAll = findDeselectAllButton();
         if (deselectAll) {
           realClick(deselectAll);
-          await sleep(350);
+          await sleep(300);
         }
 
         var normTarget = normalizeModelKey(targetName);
@@ -583,26 +687,36 @@ class ArenaWebViewBridge(
         var searchInput = findPickerSearchInput();
         if (searchInput) {
           setReactTextareaValue(searchInput, targetName);
-          await sleep(400);
+          await sleep(450);
         }
 
         var target = pickBestOption(findVisibleDropdownItems(), targetName, targetId);
-        var verified = false;
-        if (target) {
-          var targetRow = rowOf(target);
-          if (!isOptionChecked(targetRow)) {
-            realClick(targetRow);
-            await sleep(350);
+
+        if (!target && searchInput) {
+          setReactTextareaValue(searchInput, '');
+          await sleep(350);
+          target = pickBestOption(findVisibleDropdownItems(), targetName, targetId) ||
+                   pickLooseOption(findVisibleDropdownItems(), targetId);
+        }
+
+        if (!target) {
+          if (searchInput) {
+            setReactTextareaValue(searchInput, '');
+            await sleep(200);
           }
-          var recheck = pickBestOption(findVisibleDropdownItems(), targetName, targetId);
-          if (recheck) {
-            verified = isOptionChecked(rowOf(recheck));
-          }
+          await closeModelPicker();
+          return false;
+        }
+
+        var targetRow = rowOf(target);
+        if (!isOptionChecked(targetRow)) {
+          realClick(targetRow);
+          await sleep(400);
         }
 
         if (searchInput) {
           setReactTextareaValue(searchInput, '');
-          await sleep(350);
+          await sleep(300);
         }
 
         var all = findVisibleDropdownItems();
@@ -610,14 +724,24 @@ class ArenaWebViewBridge(
           var row = rowOf(all[i]);
           var label = labelOf(all[i]);
           if (isTargetLabel(label)) continue;
+          if (row === targetRow) continue;
           if (isOptionChecked(row)) {
             realClick(row);
-            await sleep(250);
+            await sleep(220);
           }
         }
 
         await closeModelPicker();
-        return verified;
+        return true;
+      }
+
+      async function forceSingleModel(targetName, targetId) {
+        for (var attempt = 0; attempt < 2; attempt++) {
+          var ok = await tryPickModelOnce(targetName, targetId);
+          if (ok) return true;
+          await sleep(500);
+        }
+        return false;
       }
 
       async function selectModalityAndModel(modality, targetModelId, targetModelName, isMaxRouter) {
@@ -659,7 +783,7 @@ class ArenaWebViewBridge(
               var alreadyMatches = cfg.already.indexOf(currentMod) !== -1;
               if (!alreadyMatches) {
                 realClick(modTrigger);
-                await sleep(340);
+                await sleep(400);
 
                 var menuItems = findVisibleDropdownItems();
                 var picked = false;
@@ -670,7 +794,7 @@ class ArenaWebViewBridge(
                     if (mTxt === cfg.keywords[mk] || mTxt.indexOf(cfg.keywords[mk]) !== -1) {
                       realClick(menuItems[mi]);
                       picked = true;
-                      await sleep(380);
+                      await sleep(450);
                       break;
                     }
                   }
@@ -679,11 +803,15 @@ class ArenaWebViewBridge(
                 if (!picked) {
                   await closeStrayChatOrAgentMenu();
                 }
+                await sleep(300);
               }
             }
           }
 
-          if (!targetModelId || targetModelId === 'max' || isMaxRouter) return true;
+          // Max সিলেক্ট থাকলে Arena-তে Max বেছে নেওয়া হয়, কোনো নির্দিষ্ট মডেল জোর করা হয় না।
+          if (isMaxRouter || !targetModelId || targetModelId === 'max') {
+            return await selectMaxRouter();
+          }
 
           var rawQuery = (targetModelName && targetModelName.trim()) ? targetModelName.trim() : targetModelId.trim();
           return await forceSingleModel(rawQuery, targetModelId);
@@ -895,7 +1023,7 @@ class ArenaWebViewBridge(
           window.__beeAiState.lastError = '';
           var modelOk = await selectModalityAndModel(modality, primaryId, primaryName, isMaxRouter);
           if (modelOk === false) {
-            window.__beeAiState.lastError = 'Arena.ai-তে "' + primaryName + '" মডেল পাওয়া যায়নি বা সিলেক্ট হয়নি। Arena Live খুলে একবার দেখুন।';
+            window.__beeAiState.lastError = 'Arena.ai-তে "' + primaryName + '" মডেল পাওয়া যায়নি। Arena Live খুলে মডেল তালিকাটি একবার দেখুন।';
             return 'MODEL_NOT_FOUND';
           }
 
@@ -965,7 +1093,6 @@ class ArenaWebViewBridge(
             freshCards.push(allCards[i]);
           }
 
-          // সিঙ্গেল প্রম্পট: যদি A ও B দুটো কার্ড আসে, শুধু A-এর উত্তর নেওয়া হয়।
           var hasA = freshCards.some(function(c) { return c.side === 'A'; });
           if (hasA) {
             freshCards = freshCards.filter(function(c) { return c.side === 'A'; });
@@ -1273,19 +1400,16 @@ class ArenaWebViewBridge(
       val resolvedModality = inferModality(request.modality, request.prompt)
       val primarySelected = request.selectedModels.firstOrNull() ?: ArenaCatalog.maxRouterModel
       val isMaxRouter = primarySelected.id == ArenaCatalog.MAX_ROUTER_ID
-      val routedModel =
-        if (primarySelected.id == ArenaCatalog.MAX_ROUTER_ID) {
-          ArenaCatalog.resolveMaxRouteTarget(resolvedModality, request.prompt)
-        } else {
-          primarySelected
-        }
+
+      // Max সিলেক্ট থাকলে অ্যাপ নিজে কোনো মডেল বানায় না। শুধু Max-এর আইডি ও নাম পাঠায়,
+      // ওয়েবে Arena নিজের Max রাউটার চালায়।
       val modelsJson =
         JSONArray()
           .apply {
             put(
               JSONObject().apply {
-                put("id", routedModel.id)
-                put("name", routedModel.name)
+                put("id", primarySelected.id)
+                put("name", primarySelected.name)
               }
             )
           }
