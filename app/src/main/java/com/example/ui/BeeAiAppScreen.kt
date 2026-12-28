@@ -67,8 +67,8 @@ import com.example.viewmodel.BeeAiViewModel
 import kotlinx.coroutines.launch
 
 @Composable
-@Composable private fun DeleteConversationDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) { androidx.compose.material3.AlertDialog(onDismissRequest = onDismiss, title = { Text("Delete conversation?") }, text = { Text("This conversation will be permanently deleted.") }, confirmButton = { androidx.compose.material3.TextButton(onClick = onConfirm) { Text("Delete") } }, dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } }) }
-  @Composable fun BeeAiAppScreen() { val viewModel: BeeAiViewModel = viewModel(); val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+private fun DeleteConversationDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) { androidx.compose.material3.AlertDialog(onDismissRequest = onDismiss, title = { Text("Delete conversation?") }, text = { Text("This conversation will be permanently deleted.") }, confirmButton = { androidx.compose.material3.TextButton(onClick = onConfirm) { Text("Delete") } }, dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } }) }
+  @Composable fun BeeAiAppScreen(viewModel: BeeAiViewModel) { val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
