@@ -1024,7 +1024,7 @@ class ArenaWebViewBridge(
 
           window.__beeAiState.lastError = '';
           if (window.__beeAiState.activeTurn) return 'ALREADY_SENDING'; window.__beeAiState.activeTurn = true; var modelOk = await selectModalityAndModel(modality, primaryId, primaryName, isMaxRouter);
-          if (modelOk === false) {
+          var modelOk = await selectModalityAndModel(modality, primaryId, primaryName, isMaxRouter); if (modelOk === false) {
             window.__beeAiState.lastError = 'Arena.ai-তে "' + primaryName + '" মডেল পাওয়া যায়নি। Arena Live খুলে মডেল তালিকাটি একবার দেখুন।';
             return 'MODEL_NOT_FOUND';
           }
