@@ -89,7 +89,7 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
 
   // সিঙ্গেল প্রম্পট মোড: প্রতি টার্নে শুধু একটা উত্তর (A) ট্র্যাক করা হয়।
   private var activeMessageAId: String? = null
-  private var lastMediaA = ""
+  private var lastMediaA = ""; private var lastTextA = ""
   private var doneA = false
 
   private val voiceHelper =
@@ -491,7 +491,7 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   private fun resetTurnFlags() {
-    lastMediaA = ""
+    lastMediaA = ""; lastTextA = ""
     doneA = false
   }
 
@@ -511,7 +511,7 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       chatRepo.updateStreamingMessage(
         id = targetMsgId,
-        content = update.text,
+        content = run { val incoming = update.text; val isPlaceholder = incoming.isBlank() || incoming.startsWith("Generated image"); val effective = if (isPlaceholder) lastTextA.ifBlank { incoming } else if (incoming.length >= lastTextA.length) incoming else lastTextA; if (!isPlaceholder) lastTextA = effective; effective },
         mediaUrl = media,
         mediaType = mediaType,
         isStreaming = !update.isDone,
