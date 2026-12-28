@@ -1386,7 +1386,7 @@ class ArenaWebViewBridge(
         attachmentBase64 = attachmentBase64,
         attachmentName = attachmentName,
       )
-    if (attachmentBase64.isEmpty() && attachmentName.lowercase().let { it.endsWith(".mp4") || it.endsWith(".webm") || it.endsWith(".mov") || it.endsWith(".mkv") || it.endsWith(".3gp") }) { emitFallbackError("Video attachments are not uploaded to Arena.ai yet — the video was not sent. Please attach it via Arena Live."); return } executePromptInWebView(request)
+    if (!attachmentBase64.isEmpty() || !attachmentName.lowercase().let { it.endsWith(".mp4") || it.endsWith(".webm") || it.endsWith(".mov") || it.endsWith(".mkv") || it.endsWith(".3gp") }) { emitFallbackError("Video attachments are not uploaded to Arena.ai yet — the video was not sent. Please attach it via Arena Live."); } else { executePromptInWebView(request) }
   }
 
   private fun executePromptInWebView(request: QueuedPromptRequest, retryCount: Int = 0) {
