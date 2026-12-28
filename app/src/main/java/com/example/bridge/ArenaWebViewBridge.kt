@@ -84,8 +84,8 @@ class ArenaWebViewBridge(
   private val bridgeBootstrapScript =
     """
     (function() {
-      if (window.__beeAiEngineVersion === 20) return;
-      window.__beeAiEngineVersion = 20;
+      if (window.__beeAiEngineVersion === 21) return;
+      window.__beeAiEngineVersion = 21;
 
       window.__beeAiState = {
         baselineResponses: [],
@@ -221,7 +221,9 @@ class ArenaWebViewBridge(
         for (var i = 0; i < noise.length; i++) {
           noise[i].remove();
         }
-        var text = stripCardHeaderNoise(clone.innerText || clone.textContent || '');
+        var text = stripCardHeaderNoise(clone.innerText || clone.textContent || ''); try { clone.querySelectorAll('pre, code').forEach(function(b) { var bt = stripCardHeaderNoise(b.innerText || b.textContent || ''); if (bt && text.indexOf(bt) === -1) text += (text ? '
+
+' : '') + bt; }); } catch(e) {}
         var mediaUrl = extractBestImageFromContainer(cardEl);
 
         if (!mediaUrl && window.__beeAiState && window.__beeAiState.isImageMode) {
@@ -230,7 +232,7 @@ class ArenaWebViewBridge(
         }
 
         if (mediaUrl) {
-          text = 'Generated image';
+          // preserve real text; media is reported separately in mediaUrl
         } else if (lastPrompt && text === lastPrompt.trim()) {
           text = '';
         }
@@ -287,7 +289,7 @@ class ArenaWebViewBridge(
         if (results.length === 0 && window.__beeAiState && window.__beeAiState.isImageMode) {
           var imgOnly = extractBestImageFromContainer(document.querySelector('main') || document.body);
           if (imgOnly) {
-            results.push({ side: 'A', text: 'Generated image', mediaUrl: imgOnly });
+            results.push({ side: 'A', text: '', mediaUrl: imgOnly });
           }
         }
         return results;
@@ -1102,10 +1104,10 @@ class ArenaWebViewBridge(
             return JSON.stringify({ waiting: true });
           }
 
-          var chosen = freshCards[freshCards.length - 1];
+          var chosen = freshCards.reduce(function(acc, c) { var ct = (c.text || '').length, at = (acc.text || '').length; if (c.mediaUrl && !acc.mediaUrl) return Object.assign({}, acc, { mediaUrl: c.mediaUrl, text: ct > at ? c.text : acc.text }); if (c.mediaUrl && ct > at) return Object.assign({}, acc, { text: c.text }); if (!c.mediaUrl && ct > at) return Object.assign({}, acc, { text: c.text }); return acc; }, Object.assign({}, freshCards[0]));
           for (var j = 0; j < freshCards.length; j++) {
             if (freshCards[j].mediaUrl) {
-              chosen = freshCards[j];
+              // merged above
             }
           }
 
@@ -1129,7 +1131,7 @@ class ArenaWebViewBridge(
 
           var stopBtn = document.querySelector('button[aria-label*="Stop" i], button[data-testid*="stop"]');
           var isGenerating = !!stopBtn;
-          var requiredStableTicks = window.__beeAiState.isImageMode ? 4 : 3;
+          var requiredStableTicks = window.__beeAiState.isImageMode ? 12 : 10;
           var isDone = !isGenerating && window.__beeAiState.stableTicks >= requiredStableTicks && hasUsefulOutput;
 
           if (isDone) {
