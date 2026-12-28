@@ -84,8 +84,8 @@ class ArenaWebViewBridge(
   private val bridgeBootstrapScript =
     """
     (function() {
-      if (window.__beeAiEngineVersion === 21) return;
-      window.__beeAiEngineVersion = 21;
+      if (window.__beeAiEngineVersion === 22) return;
+      window.__beeAiEngineVersion = 22;
 
       window.__beeAiState = {
         baselineResponses: [],
@@ -1129,7 +1129,7 @@ class ArenaWebViewBridge(
             window.__beeAiState.stableTicks += 1;
           }
 
-          var stopBtn = document.querySelector('button[aria-label*="Stop" i], button[data-testid*="stop"]');
+          var stopBtn = document.querySelector('button[aria-label*="Stop" i], button[data-testid*="stop" i], button[title*="Stop" i], [role="button"][aria-label*="Stop" i], [data-testid*="stop" i], button[data-action*="stop" i]');
           var isGenerating = !!stopBtn;
           var requiredStableTicks = window.__beeAiState.isImageMode ? 12 : 10;
           var isDone = !isGenerating && window.__beeAiState.stableTicks >= requiredStableTicks && hasUsefulOutput;
@@ -1149,7 +1149,7 @@ class ArenaWebViewBridge(
         },
         stopGeneration: function() {
           window.__beeAiState.activeTurn = false;
-          var stopBtn = document.querySelector('button[aria-label*="Stop" i], button[data-testid*="stop"]');
+          var stopBtn = document.querySelector('button[aria-label*="Stop" i], button[data-testid*="stop" i], button[title*="Stop" i], [role="button"][aria-label*="Stop" i], [data-testid*="stop" i], button[data-action*="stop" i]');
           if (stopBtn) realClick(stopBtn);
         },
         getAvailableModels: function() {
