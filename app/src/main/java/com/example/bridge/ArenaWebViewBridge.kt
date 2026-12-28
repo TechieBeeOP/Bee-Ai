@@ -1449,14 +1449,14 @@ class ArenaWebViewBridge(
 
     pollingJob =
       scope.launch {
-        var elapsedMs = 0L
+        var elapsedMs = 0L; val startMs = System.currentTimeMillis()
         val maxTimeoutMs = 120_000L
         var sentPromptConfirmed = false
         var statusShown = false
 
         while (isActive && elapsedMs < maxTimeoutMs) {
           delay(500L)
-          elapsedMs += 500L
+          elapsedMs = System.currentTimeMillis() - startMs; if (elapsedMs >= maxTimeoutMs) { emitFallbackError("Arena.ai timed out after " + (elapsedMs / 1000L) + "s with no completed response. Tap Arena Live at the top and try again."); break }
 
           mainHandler.post {
             val wv = sharedWebView ?: return@post
