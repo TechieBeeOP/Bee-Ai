@@ -45,7 +45,7 @@ object AttachmentHelper {
         }.getOrNull() ?: ByteArray(0)
 
       val base64 =
-        if (bytes.isNotEmpty()) {
+        if (bytes.isNotEmpty() && mimeType.startsWith("image/")) {
           "data:$mimeType;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
         } else {
           ""
@@ -74,20 +74,20 @@ object AttachmentHelper {
             URL(mediaPathOrUrl).openStream().use { it.readBytes() }
           }
 
-        val fileName = "BeeAi_${System.currentTimeMillis()}.png"
+        val lowerPath = mediaPathOrUrl.substringBefore('?').lowercase(); val isVideo = lowerPath.endsWith(".mp4") || lowerPath.endsWith(".webm") || lowerPath.endsWith(".mov") || lowerPath.endsWith(".mkv"); val fileName = if (isVideo) "BeeAI_${System.currentTimeMillis()}.mp4" else "BeeAI_${System.currentTimeMillis()}.png"
         val values =
           ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(MediaStore.Images.Media.MIME_TYPE, if (isVideo) "video/mp4" else "image/png")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-              put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/BeeAi")
+              put(MediaStore.Images.Media.RELATIVE_PATH, (if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES) + "/BeeAi")
             }
           }
         val uri =
           context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
             ?: error("Unable to create gallery entry")
         context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-        "Saved to Pictures/BeeAi/$fileName"
+        "Saved to ${if (isVideo) "Movies" else "Pictures"}/BeeAi/$fileName"
       }
     }
 }
