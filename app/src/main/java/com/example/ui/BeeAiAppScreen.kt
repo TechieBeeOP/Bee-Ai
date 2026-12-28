@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
@@ -29,6 +31,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -56,6 +59,7 @@ import com.example.ui.components.FloatingInputCard
 import com.example.ui.components.HtmlLivePreviewDialog
 import com.example.ui.components.ModelSearchBottomSheet
 import com.example.ui.components.PastelMeshBackground
+import com.example.ui.components.PersistentArenaWebViewHost
 import com.example.ui.components.QuickActionsGrid
 import com.example.ui.components.SettingsDialog
 import com.example.ui.components.TopHeaderBar
@@ -67,14 +71,37 @@ import com.example.viewmodel.BeeAiViewModel
 import kotlinx.coroutines.launch
 
 @Composable
-private fun DeleteConversationDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) { androidx.compose.material3.AlertDialog(onDismissRequest = onDismiss, title = { Text("Delete conversation?") }, text = { Text("This conversation will be permanently deleted.") }, confirmButton = { androidx.compose.material3.TextButton(onClick = onConfirm) { Text("Delete") } }, dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } }) }
-  @Composable fun BeeAiAppScreen(viewModel: BeeAiViewModel) { val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+private fun DeleteConversationDialog(
+  onConfirm: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Delete conversation?") },
+    text = { Text("This conversation will be permanently deleted.") },
+    confirmButton = {
+      TextButton(onClick = onConfirm) {
+        Text("Delete")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) {
+        Text("Cancel")
+      }
+    },
+  )
+}
+
+@Composable
+fun BeeAiAppScreen(viewModel: BeeAiViewModel) {
+  val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
   val snackbarHostState = remember { SnackbarHostState() }
 
-  var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }; var pendingDeleteId by remember { mutableStateOf<String?>(null) }
+  var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+  var pendingDeleteId by remember { mutableStateOf<String?>(null) }
 
   val cameraLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
@@ -114,16 +141,22 @@ private fun DeleteConversationDialog(onConfirm: () -> Unit, onDismiss: () -> Uni
   }
 
   val photoPickerLauncher =
-    rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uri ->
-      if (uri != null) {
-        viewModel.attachUris(uri)
+    rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris ->
+      if (uris.isNotEmpty()) {
+        viewModel.attachUris(uris)
       }
     }
 
   val filePickerLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
       if (uri != null) {
-        runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }; viewModel.attachUri(uri, defaultName = "Document")
+        runCatching {
+          context.contentResolver.takePersistableUriPermission(
+            uri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+          )
+        }
+        viewModel.attachUri(uri, defaultName = "Document")
       }
     }
 
@@ -158,9 +191,25 @@ private fun DeleteConversationDialog(onConfirm: () -> Unit, onDismiss: () -> Uni
     }
   }
 
-  BackHandler(enabled = drawerState.isOpen || uiState.isStreaming || uiState.isAttachSheetOpen || uiState.isModelSheetOpen || uiState.isSettingsOpen || uiState.isLeaderboardOpen || uiState.isArenaLoginOpen || uiState.isIconPreviewOpen) {
+  val hasOverlayOpen =
+    drawerState.isOpen ||
+      uiState.isStreaming ||
+      uiState.isAttachSheetOpen ||
+      uiState.isModelSheetOpen ||
+      uiState.isSettingsOpen ||
+      uiState.isLeaderboardOpen ||
+      uiState.isArenaLoginOpen ||
+      uiState.isIconPreviewOpen
+
+  BackHandler(enabled = hasOverlayOpen) {
     when {
-      drawerState.isOpen -> scope.launch { drawerState.close() }; uiState.isArenaLoginOpen -> viewModel.closeArenaLogin(false); uiState.isAttachSheetOpen -> viewModel.setAttachSheetOpen(false); uiState.isModelSheetOpen -> viewModel.setModelSheetOpen(false); uiState.isSettingsOpen -> viewModel.setSettingsOpen(false); uiState.isLeaderboardOpen -> viewModel.setLeaderboardOpen(false); uiState.isIconPreviewOpen -> viewModel.setIconPreviewOpen(false)
+      drawerState.isOpen -> scope.launch { drawerState.close() }
+      uiState.isArenaLoginOpen -> viewModel.closeArenaLogin(false)
+      uiState.isAttachSheetOpen -> viewModel.setAttachSheetOpen(false)
+      uiState.isModelSheetOpen -> viewModel.setModelSheetOpen(false)
+      uiState.isSettingsOpen -> viewModel.setSettingsOpen(false)
+      uiState.isLeaderboardOpen -> viewModel.setLeaderboardOpen(false)
+      uiState.isIconPreviewOpen -> viewModel.setIconPreviewOpen(false)
       uiState.isStreaming -> viewModel.stopStreaming()
     }
   }
@@ -175,12 +224,24 @@ private fun DeleteConversationDialog(onConfirm: () -> Unit, onDismiss: () -> Uni
           activeConversationId = uiState.activeConversationId,
           isDarkTheme = uiState.isDarkTheme,
           arenaConnected = uiState.arenaAccountConnected,
-          onNewChat = { viewModel.startNewChat() },
-          onSelectConversation = { viewModel.openConversation(it) },
+          onNewChat = {
+            viewModel.startNewChat()
+            scope.launch { drawerState.close() }
+          },
+          onSelectConversation = {
+            viewModel.openConversation(it)
+            scope.launch { drawerState.close() }
+          },
           onDeleteConversation = { pendingDeleteId = it },
-          onOpenLeaderboard = { viewModel.setLeaderboardOpen(true) },
+          onOpenLeaderboard = {
+            scope.launch { drawerState.close() }
+            viewModel.setLeaderboardOpen(true)
+          },
           onToggleTheme = { viewModel.toggleTheme(it) },
-          onConnectArenaAccount = { viewModel.openArenaLogin() },
+          onConnectArenaAccount = {
+            scope.launch { drawerState.close() }
+            viewModel.openArenaLogin()
+          },
           onCloseDrawer = { scope.launch { drawerState.close() } },
         )
       },
@@ -199,7 +260,10 @@ private fun DeleteConversationDialog(onConfirm: () -> Unit, onDismiss: () -> Uni
             )
           },
           bottomBar = {
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Box(
+              modifier = Modifier.fillMaxWidth(),
+              contentAlignment = Alignment.Center,
+            ) {
               FloatingInputCard(
                 promptText = uiState.promptText,
                 pendingAttachment = uiState.pendingAttachment,
@@ -228,7 +292,9 @@ private fun DeleteConversationDialog(onConfirm: () -> Unit, onDismiss: () -> Uni
           },
         ) { innerPadding ->
           Box(
-            modifier = Modifier.fillMaxSize().padding(innerPadding),
+            modifier = Modifier
+              .fillMaxSize()
+              .padding(innerPadding),
             contentAlignment = Alignment.Center,
           ) {
             AnimatedContent(
@@ -237,11 +303,15 @@ private fun DeleteConversationDialog(onConfirm: () -> Unit, onDismiss: () -> Uni
                 fadeIn(tween(260)) togetherWith fadeOut(tween(200))
               },
               label = "home_chat_transition",
-              modifier = Modifier.fillMaxSize().widthIn(max = 760.dp),
+              modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 760.dp),
             ) { isEmptyState ->
               if (isEmptyState) {
                 Column(
-                  modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp),
+                  modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 18.dp),
                   horizontalAlignment = Alignment.CenterHorizontally,
                   verticalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -357,7 +427,23 @@ private fun DeleteConversationDialog(onConfirm: () -> Unit, onDismiss: () -> Uni
       )
     }
 
-    pendingDeleteId?.let { deleteId -> DeleteConversationDialog(onConfirm = { viewModel.deleteConversation(deleteId); pendingDeleteId = null; scope.launch { drawerState.close() } }, onDismiss = { pendingDeleteId = null }) }; com.example.ui.components.PersistentArenaWebViewHost(bridge = viewModel.bridge, visible = uiState.isArenaLoginOpen); if (uiState.isArenaLoginOpen) {
+    pendingDeleteId?.let { deleteId ->
+      DeleteConversationDialog(
+        onConfirm = {
+          viewModel.deleteConversation(deleteId)
+          pendingDeleteId = null
+          scope.launch { drawerState.close() }
+        },
+        onDismiss = { pendingDeleteId = null },
+      )
+    }
+
+    PersistentArenaWebViewHost(
+      bridge = viewModel.bridge,
+      visible = uiState.isArenaLoginOpen,
+    )
+
+    if (uiState.isArenaLoginOpen) {
       ArenaLoginWebViewDialog(
         bridge = viewModel.bridge,
         challengeReason = uiState.challengeReason,
