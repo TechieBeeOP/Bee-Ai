@@ -38,7 +38,7 @@ object AttachmentHelper {
           }
         }
       }
-      val mimeType = context.runCatching { contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }; contentResolver.getType(uri) ?: "application/octet-stream"
+      runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }; val mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream"
       val bytes =
         runCatching {
           context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
