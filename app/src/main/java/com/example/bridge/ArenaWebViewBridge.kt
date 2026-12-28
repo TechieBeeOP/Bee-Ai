@@ -124,7 +124,7 @@ class ArenaWebViewBridge(
           }
           var hasLoginScreen = !!document.querySelector('input[type="password"], [data-testid*="login"], a[href*="/login"], button[data-provider="google"]');
           var hasChatBox = !!document.querySelector('textarea, [contenteditable="true"]');
-          if (hasLoginScreen && !hasChatBox) {
+          if (hasLoginScreen && !hasChatBox && document.querySelector('input[type="password"]') && (bodyText.indexOf('sign in') !== -1 || bodyText.indexOf('log in') !== -1 || title.indexOf('sign in') !== -1 || title.indexOf('log in') !== -1)) {
             return 'login';
           }
         } catch (e) {}
@@ -1023,7 +1023,7 @@ class ArenaWebViewBridge(
           var primaryName = typeof primaryEntry === 'string' ? primaryEntry : (primaryEntry.name || primaryId);
 
           window.__beeAiState.lastError = '';
-          var modelOk = await selectModalityAndModel(modality, primaryId, primaryName, isMaxRouter);
+          if (window.__beeAiState.activeTurn) return 'ALREADY_SENDING'; window.__beeAiState.activeTurn = true; var modelOk = await selectModalityAndModel(modality, primaryId, primaryName, isMaxRouter);
           if (modelOk === false) {
             window.__beeAiState.lastError = 'Arena.ai-তে "' + primaryName + '" মডেল পাওয়া যায়নি। Arena Live খুলে মডেল তালিকাটি একবার দেখুন।';
             return 'MODEL_NOT_FOUND';
@@ -1386,7 +1386,7 @@ class ArenaWebViewBridge(
         attachmentBase64 = attachmentBase64,
         attachmentName = attachmentName,
       )
-    executePromptInWebView(request)
+    if (attachmentBase64.isEmpty() && attachmentName.lowercase().let { it.endsWith(".mp4") || it.endsWith(".webm") || it.endsWith(".mov") || it.endsWith(".mkv") || it.endsWith(".3gp") }) { emitFallbackError("Video attachments are not uploaded to Arena.ai yet — the video was not sent. Please attach it via Arena Live."); return } executePromptInWebView(request)
   }
 
   private fun executePromptInWebView(request: QueuedPromptRequest, retryCount: Int = 0) {
@@ -1438,7 +1438,7 @@ class ArenaWebViewBridge(
         if ((status == "NOT_READY" || status.isEmpty()) && retryCount < 6) {
           mainHandler.postDelayed({ executePromptInWebView(request, retryCount + 1) }, 800L)
         } else {
-          startResponsePolling(request)
+          if (status == "DISPATCHED") { startResponsePolling(request) } else { emitFallbackError("Arena.ai did not accept the prompt (status: " + status + "). Tap Arena Live at the top and try again.") }
         }
       }
     }
