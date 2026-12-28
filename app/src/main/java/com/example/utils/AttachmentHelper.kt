@@ -84,7 +84,7 @@ object AttachmentHelper {
             }
           }
         val uri =
-          context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+          context.contentResolver.insert(if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
             ?: error("Unable to create gallery entry")
         context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
         "Saved to ${if (isVideo) "Movies" else "Pictures"}/BeeAi/$fileName"
