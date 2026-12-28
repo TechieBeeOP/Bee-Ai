@@ -1154,7 +1154,7 @@ class ArenaWebViewBridge(
         },
         getAvailableModels: function() {
           try {
-            var items = document.querySelectorAll('[data-model-id], [role="option"]');
+            var items = document.querySelectorAll('[data-model-id]'); if (items.length === 0) { items = document.querySelectorAll('[role="option"], [role="menuitemradio"], [role="menuitem"]'); }
             var out = [];
             for (var i = 0; i < items.length; i++) {
               var name = (items[i].innerText || '').trim().split('\n')[0];
@@ -1660,7 +1660,7 @@ class ArenaWebViewBridge(
           }
         }
         if (parsed.isNotEmpty()) {
-          _availableModels.value = (ArenaCatalog.defaultModels + parsed).distinctBy { it.id }
+          _availableModels.value = (parsed.filter { it.id.lowercase() !in setOf("chat", "direct", "battle", "image", "video", "code", "web", "search", "auto", "text", "t", "img") } + ArenaCatalog.defaultModels).distinctBy { it.id.lowercase() }
         }
       }
     }
