@@ -526,7 +526,7 @@ fun AdaptiveIconMaskPreviewDialog(onDismiss: () -> Unit) {
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 @Composable fun PersistentArenaWebViewHost(bridge: ArenaWebViewBridge, visible: Boolean) { if (!visible) { androidx.compose.runtime.key(visible) { AndroidView(factory = { ctx -> FrameLayout(ctx).apply { val sharedWv = bridge.getSharedWebView(); if (sharedWv != null) { (sharedWv.parent as? ViewGroup)?.removeView(sharedWv); addView(sharedWv, FrameLayout.LayoutParams(1, 1)) } } }, modifier = Modifier.size(1.dp).graphicsLayer { alpha = 0f }) } } }bridge: ArenaWebViewBridge, visible: Boolean) { if (!visible) { androidx.compose.runtime.key(visible) { AndroidView(factory = { ctx -> FrameLayout(ctx).apply { val sharedWv = bridge.getSharedWebView(); if (sharedWv != null) { (sharedWv.parent as? ViewGroup)?.removeView(sharedWv); addView(sharedWv, FrameLayout.LayoutParams(1, 1)) } } }, modifier = Modifier.size(1.dp).graphicsLayer { alpha = 0f }) } } } @SuppressLint("SetJavaScriptEnabled") @Composable fun ArenaLoginWebViewDialog(
-  bridge: ArenaWebViewBridge? = null,
+  } @SuppressLint("SetJavaScriptEnabled") @Composable fun ArenaLoginWebViewDialog(bridge: ArenaWebViewBridge? = null,
   challengeReason: String? = null,
   onClose: (connected: Boolean) -> Unit,
 ) {
