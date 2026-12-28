@@ -74,11 +74,11 @@ object AttachmentHelper {
             URL(mediaPathOrUrl).openStream().use { it.readBytes() }
           }
 
-        val lowerPath = mediaPathOrUrl.substringBefore('?').lowercase(); val isVideo = lowerPath.endsWith(".mp4") || lowerPath.endsWith(".webm") || lowerPath.endsWith(".mov") || lowerPath.endsWith(".mkv"); val fileName = if (isVideo) "BeeAI_${System.currentTimeMillis()}.mp4" else "BeeAI_${System.currentTimeMillis()}.png"
+        val lowerPath = mediaPathOrUrl.substringBefore('?').lowercase(); val isVideo = lowerPath.startsWith("data:video") || lowerPath.endsWith(".mp4") || lowerPath.endsWith(".webm") || lowerPath.endsWith(".mov") || lowerPath.endsWith(".mkv"); val fileName = if (isVideo) "BeeAI_${System.currentTimeMillis()}.mp4" else if (lowerPath.startsWith("data:image/jpeg") || lowerPath.endsWith(".jpg") || lowerPath.endsWith(".jpeg")) "BeeAI_${System.currentTimeMillis()}.jpg" else if (lowerPath.startsWith("data:image/webp") || lowerPath.endsWith(".webp")) "BeeAI_${System.currentTimeMillis()}.webp" else "BeeAI_${System.currentTimeMillis()}.png"
         val values =
           ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-            put(MediaStore.Images.Media.MIME_TYPE, if (isVideo) "video/mp4" else "image/png")
+            put(MediaStore.Images.Media.MIME_TYPE, if (isVideo) "video/mp4" else if (lowerPath.startsWith("data:image/jpeg") || lowerPath.endsWith(".jpg") || lowerPath.endsWith(".jpeg")) "image/jpeg" else if (lowerPath.startsWith("data:image/webp") || lowerPath.endsWith(".webp")) "image/webp" else "image/png")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
               put(MediaStore.Images.Media.RELATIVE_PATH, (if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES) + "/BeeAi")
             }
