@@ -495,12 +495,12 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
     doneA = false
   }
 
-  private fun handleStreamUpdate(update: StreamUpdate) {
+  private fun persistMedia(url: String): String? { if (!url.startsWith("data:")) return null; return persistMediaBytes(url) } private fun handleStreamUpdate(update: StreamUpdate) {
     val targetMsgId = activeMessageAId ?: return
 
     // নতুন মিডিয়া এলে সেটা নেওয়া হয়; খালি এলে আগের মিডিয়া ধরে রাখা হয়, যাতে ইমেজ না মুছে যায়।
     val media =
-      if (update.mediaUrl.isNotEmpty()) {
+      if (update.mediaUrl.isNotEmpty()) { val decoded = persistMedia(update.mediaUrl); if (decoded != null) { lastMediaA = decoded; decoded } else { lastMediaA = update.mediaUrl; update.mediaUrl } } else if (false) {
         lastMediaA = update.mediaUrl
         update.mediaUrl
       } else {
@@ -602,7 +602,7 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
     draftState.value = draftState.value.copy(snackbarMessage = null)
   }
 
-  override fun onCleared() {
+  private fun persistMediaBytes(url: String): String? { return runCatching { val bytes = android.util.Base64.decode(url.substringAfter(',', ""), android.util.Base64.DEFAULT); val ext = if (url.startsWith("data:image/jpeg")) "jpg" else if (url.startsWith("data:image/webp")) "webp" else "png"; val dir = java.io.File(getApplication<Application>().filesDir, "generated").apply { mkdirs() }; val f = java.io.File(dir, "gen_" + System.currentTimeMillis() + "." + ext); f.writeBytes(bytes); f.absolutePath }.getOrNull() } override fun onCleared() {
     super.onCleared()
     voiceHelper.stopListening()
     bridge.destroy()
