@@ -114,9 +114,9 @@ fun BeeAiAppScreen(viewModel: BeeAiViewModel) {
   }
 
   val photoPickerLauncher =
-    rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+    rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uri ->
       if (uri != null) {
-        viewModel.attachUri(uri, defaultName = "Selected Photo")
+        viewModel.attachUris(uri)
       }
     }
 
