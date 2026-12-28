@@ -157,7 +157,7 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
           availableModels = models,
           conversations = convs,
           activeConversationId = convId,
-          messages = msgs,
+          messages = if (draft.isStreaming) msgs else msgs.map { if (it.isStreaming) it.copy(isStreaming = false, content = it.content.ifBlank { "Response stopped before it completed. Send again to retry." }) else it },
           promptText = draft.promptText,
           pendingAttachment = draft.pendingAttachments.firstOrNull(),
           pendingAttachments = draft.pendingAttachments,
@@ -209,7 +209,7 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
       prefsRepo.setSelectedModels(model.id, state.secondaryModelId)
       prefsRepo.setChatMode(ChatMode.DIRECT)
     }
-    bridge.syncSelectionToWeb(state.modality, model)
+    bridge.syncSelectionToWeb(state.modality, model); draftState.value = draftState.value.copy(snackbarMessage = "Model: ${model.name}", isModelSheetOpen = false)
     draftState.value =
       draftState.value.copy(
         promptText = updatedPrompt,
@@ -241,7 +241,7 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
       prefsRepo.setSelectedModels(model.id, state.secondaryModelId)
       prefsRepo.setChatMode(ChatMode.DIRECT)
     }
-    bridge.syncSelectionToWeb(state.modality, model)
+    bridge.syncSelectionToWeb(state.modality, model); draftState.value = draftState.value.copy(snackbarMessage = "Model: ${model.name}", isModelSheetOpen = false)
   }
 
   fun toggleViewMore() {
@@ -381,7 +381,7 @@ class BeeAiViewModel(application: Application) : AndroidViewModel(application) {
     val state = uiState.value
     val prompt = state.promptText.trim()
     val attachments = state.pendingAttachments
-    if (prompt.isEmpty() && attachments.isEmpty()) return
+    if (prompt.isEmpty() && attachments.isEmpty()) return; if (draftState.value.isStreaming) { draftState.value = draftState.value.copy(snackbarMessage = "Wait for the current response or tap Stop"); return }
 
     val finalPrompt =
       prompt.ifEmpty {
