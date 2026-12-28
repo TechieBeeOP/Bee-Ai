@@ -67,14 +67,14 @@ import com.example.viewmodel.BeeAiViewModel
 import kotlinx.coroutines.launch
 
 @Composable
-fun BeeAiAppScreen(viewModel: BeeAiViewModel) {
-  val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+@Composable private fun DeleteConversationDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) { androidx.compose.material3.AlertDialog(onDismissRequest = onDismiss, title = { Text("Delete conversation?") }, text = { Text("This conversation will be permanently deleted.") }, confirmButton = { androidx.compose.material3.TextButton(onClick = onConfirm) { Text("Delete") } }, dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } }) }viewModel: BeeAiViewModel) {
+  @Composable fun BeeAiAppScreen() { val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
   val snackbarHostState = remember { SnackbarHostState() }
 
-  var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+  var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }; var pendingDeleteId by remember { mutableStateOf<String?>(null) }
 
   val cameraLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
@@ -123,7 +123,7 @@ fun BeeAiAppScreen(viewModel: BeeAiViewModel) {
   val filePickerLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
       if (uri != null) {
-        viewModel.attachUri(uri, defaultName = "Document")
+        runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }; viewModel.attachUri(uri, defaultName = "Document")
       }
     }
 
@@ -158,10 +158,10 @@ fun BeeAiAppScreen(viewModel: BeeAiViewModel) {
     }
   }
 
-  BackHandler(enabled = drawerState.isOpen || uiState.messages.isNotEmpty()) {
+  BackHandler(enabled = drawerState.isOpen || uiState.isStreaming || uiState.isAttachSheetOpen || uiState.isModelSheetOpen || uiState.isSettingsOpen || uiState.isLeaderboardOpen || uiState.isArenaLoginOpen || uiState.isIconPreviewOpen) {
     when {
-      drawerState.isOpen -> scope.launch { drawerState.close() }
-      uiState.messages.isNotEmpty() -> viewModel.startNewChat()
+      drawerState.isOpen -> scope.launch { drawerState.close() }; uiState.isArenaLoginOpen -> viewModel.closeArenaLogin(false); uiState.isAttachSheetOpen -> viewModel.setAttachSheetOpen(false); uiState.isModelSheetOpen -> viewModel.setModelSheetOpen(false); uiState.isSettingsOpen -> viewModel.setSettingsOpen(false); uiState.isLeaderboardOpen -> viewModel.setLeaderboardOpen(false); uiState.isIconPreviewOpen -> viewModel.setIconPreviewOpen(false)
+      uiState.isStreaming -> viewModel.stopStreaming()
     }
   }
 
@@ -177,7 +177,7 @@ fun BeeAiAppScreen(viewModel: BeeAiViewModel) {
           arenaConnected = uiState.arenaAccountConnected,
           onNewChat = { viewModel.startNewChat() },
           onSelectConversation = { viewModel.openConversation(it) },
-          onDeleteConversation = { viewModel.deleteConversation(it) },
+          onDeleteConversation = { pendingDeleteId = it },
           onOpenLeaderboard = { viewModel.setLeaderboardOpen(true) },
           onToggleTheme = { viewModel.toggleTheme(it) },
           onConnectArenaAccount = { viewModel.openArenaLogin() },
@@ -357,7 +357,7 @@ fun BeeAiAppScreen(viewModel: BeeAiViewModel) {
       )
     }
 
-    if (uiState.isArenaLoginOpen) {
+    pendingDeleteId?.let { deleteId -> DeleteConversationDialog(onConfirm = { viewModel.deleteConversation(deleteId); pendingDeleteId = null; scope.launch { drawerState.close() } }, onDismiss = { pendingDeleteId = null }) }; com.example.ui.components.PersistentArenaWebViewHost(bridge = viewModel.bridge, visible = uiState.isArenaLoginOpen); if (uiState.isArenaLoginOpen) {
       ArenaLoginWebViewDialog(
         bridge = viewModel.bridge,
         challengeReason = uiState.challengeReason,
