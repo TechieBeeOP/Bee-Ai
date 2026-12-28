@@ -71,7 +71,7 @@ object AttachmentHelper {
           if (mediaPathOrUrl.startsWith("/")) {
             FileInputStream(File(mediaPathOrUrl)).use { it.readBytes() }
           } else {
-            URL(mediaPathOrUrl).openStream().use { it.readBytes() }
+            if (mediaPathOrUrl.startsWith("data:")) Base64.decode(mediaPathOrUrl.substringAfter(',', ""), Base64.DEFAULT) else URL(mediaPathOrUrl).openStream().use { it.readBytes() }
           }
 
         val lowerPath = mediaPathOrUrl.substringBefore('?').lowercase(); val isVideo = lowerPath.startsWith("data:video") || lowerPath.endsWith(".mp4") || lowerPath.endsWith(".webm") || lowerPath.endsWith(".mov") || lowerPath.endsWith(".mkv"); val fileName = if (isVideo) "BeeAI_${System.currentTimeMillis()}.mp4" else if (lowerPath.startsWith("data:image/jpeg") || lowerPath.endsWith(".jpg") || lowerPath.endsWith(".jpeg")) "BeeAI_${System.currentTimeMillis()}.jpg" else if (lowerPath.startsWith("data:image/webp") || lowerPath.endsWith(".webp")) "BeeAI_${System.currentTimeMillis()}.webp" else "BeeAI_${System.currentTimeMillis()}.png"
