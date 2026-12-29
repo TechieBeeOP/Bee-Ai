@@ -84,8 +84,8 @@ class ArenaWebViewBridge(
   private val bridgeBootstrapScript =
     """
     (function() {
-      if (window.__beeAiEngineVersion === 22) return;
-      window.__beeAiEngineVersion = 22;
+      if (window.__beeAiEngineVersion === 23) return;
+      window.__beeAiEngineVersion = 23;
 
       window.__beeAiState = {
         baselineResponses: [],
@@ -273,7 +273,7 @@ class ArenaWebViewBridge(
           }
         }
 
-        if (results.length > 0) return results;
+        // v23: no early return - merge primary cards with fallback blocks below so a new DIRECT response is found even when old Assistant cards exist in the same chat.
 
         var mdBlocks = document.querySelectorAll('[data-message-author-role="assistant"], .prose, .markdown');
         for (var m = 0; m < mdBlocks.length; m++) {
@@ -1007,7 +1007,7 @@ class ArenaWebViewBridge(
           }).catch(function() {});
         },
         sendPrompt: async function(modality, prompt, selectedModelsJson, isMaxRouter, attachmentBase64) {
-          await window.__beeAiState.syncQueue;
+          if (window.__beeAiState.activeTurn) return 'ALREADY_SENDING'; window.__beeAiState.activeTurn = true; await window.__beeAiState.syncQueue;
           var gate = isChallengeOrAuthGate();
           if (gate) {
             if (window.AndroidBeeBridge) {
@@ -1023,17 +1023,17 @@ class ArenaWebViewBridge(
           var primaryName = typeof primaryEntry === 'string' ? primaryEntry : (primaryEntry.name || primaryId);
 
           window.__beeAiState.lastError = '';
-          if (window.__beeAiState.activeTurn) return 'ALREADY_SENDING'; window.__beeAiState.activeTurn = true; var modelOk = await selectModalityAndModel(modality, primaryId, primaryName, isMaxRouter);
+          window.__beeAiState.activeTurn = true; var modelOk = await selectModalityAndModel(modality, primaryId, primaryName, isMaxRouter);
           var modelOk = await selectModalityAndModel(modality, primaryId, primaryName, isMaxRouter); if (modelOk === false) {
             window.__beeAiState.lastError = 'Arena.ai-তে "' + primaryName + '" মডেল পাওয়া যায়নি। Arena Live খুলে মডেল তালিকাটি একবার দেখুন।';
-            return 'MODEL_NOT_FOUND';
+            window.__beeAiState.activeTurn = false; return 'MODEL_NOT_FOUND';
           }
 
           await ensureDirectChatMode();
           await attachBase64ImageIfNeeded(attachmentBase64);
 
           var textarea = document.querySelector('textarea:not([disabled]), [contenteditable="true"]');
-          if (!textarea) return 'NO_INPUT';
+          if (!textarea) { window.__beeAiState.activeTurn = false; window.__beeAiState.lastError = 'Arena input box not found. Open Arena Live once, then try again.'; return 'NO_INPUT'; }
 
           var existing = collectArenaResponseCards(prompt);
           window.__beeAiState.baselineResponses = existing.map(function(x) { return x.side + '::' + x.text + '::' + x.mediaUrl; });
@@ -1042,7 +1042,7 @@ class ArenaWebViewBridge(
           window.__beeAiState.lastEmittedMedia = '';
           window.__beeAiState.stableTicks = 0;
           window.__beeAiState.activeTurn = true;
-          window.__beeAiState.isImageMode = (modality === 'IMAGE' || (attachmentBase64 && attachmentBase64.length > 32));
+          window.__beeAiState.isImageMode = (modality === 'IMAGE' || false);
 
           setReactTextareaValue(textarea, prompt);
           await sleep(240);
@@ -1091,7 +1091,7 @@ class ArenaWebViewBridge(
           for (var i = 0; i < allCards.length; i++) {
             var sig = allCards[i].side + '::' + allCards[i].text + '::' + allCards[i].mediaUrl;
             if (baseSet[sig]) continue;
-            if (!allCards[i].text && !allCards[i].mediaUrl) continue;
+            if (!allCards[i].text && !allCards[i].mediaUrl) continue; if (allCards[i].text && window.__beeAiState.lastPrompt && allCards[i].text.trim() === window.__beeAiState.lastPrompt.trim()) continue;
             freshCards.push(allCards[i]);
           }
 
@@ -1112,7 +1112,7 @@ class ArenaWebViewBridge(
           }
 
           var text = chosen.text || '';
-          var mediaUrl = chosen.mediaUrl || '';
+          var mediaUrl = chosen.mediaUrl || ''; if (!mediaUrl) { for (var mj = 0; mj < freshCards.length; mj++) { if (freshCards[mj].mediaUrl) { mediaUrl = freshCards[mj].mediaUrl; break; } } }
 
           var changed =
             text !== window.__beeAiState.lastEmittedText ||
@@ -1250,7 +1250,7 @@ class ArenaWebViewBridge(
     val isMax = model.id == ArenaCatalog.MAX_ROUTER_ID
     mainHandler.post {
       val wv = getSharedWebView() ?: return@post
-      wv.evaluateJavascript(bridgeBootstrapScript, null)
+      wv.resumeTimers(); wv.onResume(); wv.evaluateJavascript(bridgeBootstrapScript, null)
       val js =
         """
         if (window.BeeAiBridge && window.BeeAiBridge.syncSelection) {
@@ -1272,7 +1272,7 @@ class ArenaWebViewBridge(
     pendingRequest = null
     mainHandler.post {
       val wv = getSharedWebView() ?: return@post
-      wv.evaluateJavascript(bridgeBootstrapScript, null)
+      wv.resumeTimers(); wv.onResume(); wv.evaluateJavascript(bridgeBootstrapScript, null)
       wv.evaluateJavascript("if (window.BeeAiBridge && window.BeeAiBridge.newChat) { window.BeeAiBridge.newChat(); }", null)
     }
   }
@@ -1281,7 +1281,7 @@ class ArenaWebViewBridge(
     if (chatTitle.isBlank()) return
     mainHandler.post {
       val wv = getSharedWebView() ?: return@post
-      wv.evaluateJavascript(bridgeBootstrapScript, null)
+      wv.resumeTimers(); wv.onResume(); wv.evaluateJavascript(bridgeBootstrapScript, null)
       val js =
         """
         if (window.BeeAiBridge && window.BeeAiBridge.deleteChat) {
@@ -1397,7 +1397,7 @@ class ArenaWebViewBridge(
         return@post
       }
 
-      wv.evaluateJavascript(bridgeBootstrapScript, null)
+      wv.resumeTimers(); wv.onResume(); wv.evaluateJavascript(bridgeBootstrapScript, null)
 
       val resolvedModality = inferModality(request.modality, request.prompt)
       val primarySelected = request.selectedModels.firstOrNull() ?: ArenaCatalog.maxRouterModel
@@ -1482,7 +1482,7 @@ class ArenaWebViewBridge(
                 }
 
                 if (obj.optBoolean("idle", false)) {
-                  if (!sentPromptConfirmed && elapsedMs > 15_000L) {
+                  if (!sentPromptConfirmed && elapsedMs > 45_000L) {
                     emitFallbackError(
                       "Arena.ai input box was not ready. Tap Arena Live at the top to refresh session and try again.",
                     )
@@ -1562,7 +1562,7 @@ class ArenaWebViewBridge(
 
   private fun checkGateAndAutoResume() {
     val wv = sharedWebView ?: return
-    wv.evaluateJavascript(bridgeBootstrapScript, null)
+    wv.resumeTimers(); wv.onResume(); wv.evaluateJavascript(bridgeBootstrapScript, null)
     wv.evaluateJavascript("window.BeeAiBridge ? window.BeeAiBridge.checkGate() : '';") { raw ->
       val gate = decodeJsString(raw)
       if (gate.isNotEmpty()) {
