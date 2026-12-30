@@ -1,0 +1,42 @@
+name: Unzip Uploaded Zip
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract all root zip files
+        run: |
+          shopt -s nullglob
+          ZIPS=(*.zip)
+          if [ ${#ZIPS[@]} -eq 0 ]; then
+            echo "No zip files found in root."
+            exit 1
+          fi
+          for z in "${ZIPS[@]}"; do
+            echo "Extracting $z..."
+            unzip -o "$z" -d .
+            rm -f "$z"
+          done
+
+      - name: Commit and push extracted files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Extract uploaded zip update"
+            git push
+          fi
